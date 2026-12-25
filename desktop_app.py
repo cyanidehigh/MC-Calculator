@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.7.1"
+APP_VERSION = "0.7.2"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -455,6 +455,16 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 pending.append(child)
         return list(graph.static_order()), materials, recipes, undecided
 
+    def time_score(candidate_plan):
+        if "schedule" not in candidate_plan:
+            schedule = schedule_plan(candidate_plan, lambda m: machine_settings(machines or {}, m), cancel)
+            if schedule is None:
+                raise InterruptedError
+            candidate_plan["schedule"] = schedule
+        schedule = candidate_plan["schedule"]
+        unknown = bool(schedule["unknown"])
+        return unknown, 0 if unknown else schedule["total_ticks"]
+
     best = score = None
     timing_incomplete = False
     checked = pruned = 0
@@ -546,25 +556,29 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         candidate = (missing, plan["cost"],
                      sum(row["amount"] for row in plan["surplus"].values()),
                      sum(task["crafts"] for task in tasks.values()))
-        if score and candidate > score[:4]:
-            continue
-        schedule = schedule_plan(plan, lambda machine: machine_settings(machines or {}, machine), cancel)
-        if schedule is None:
-            stack.append(selected)
-            break
-        plan["schedule"] = schedule
-        candidate += (bool(schedule["unknown"]), schedule["total_ticks"] if not schedule["unknown"] else 0)
-        if score is None or candidate[:4] < score[:4]:
-            timing_incomplete = candidate[4]
-        elif candidate[:4] == score[:4]:
-            timing_incomplete |= candidate[4]
+        # Time is the last tie-breaker. Don't schedule every provisional winner.
         if score is None or candidate < score:
             best, score = plan, candidate
+            timing_incomplete = False
+        elif candidate == score:
+            try:
+                previous = time_score(best)
+                current = time_score(plan)
+            except InterruptedError:
+                stack.append(selected)
+                break
+            timing_incomplete |= previous[0] or current[0]
+            if current < previous:
+                best = plan
 
     if best is None:
         if stack:
             return None
         raise ValueError(f"No acyclic route for {item}. Check preferred routes or mark a cycle input as a base material.")
+    try:
+        timing_incomplete |= time_score(best)[0]
+    except InterruptedError:
+        return None
     best["optimisation"] = dict(cancelled=bool(stack), checked=checked, pruned=pruned,
                                 missing=score[0], unknown_time=timing_incomplete)
     return best
@@ -582,8 +596,9 @@ def machine_settings(machines, machine):
 def _requests(runs, consumed, kept):
     if consumed:
         for last, spacing, count, repeats in runs:
+            quantity = count * consumed
             for index in range(repeats):
-                yield index * spacing - last, count * consumed
+                yield index * spacing - last, quantity
     if kept:
         last, spacing, _, repeats = runs[-1]
         yield (repeats - 1) * spacing - last, kept
@@ -602,12 +617,20 @@ def _compress(events):
     return runs
 
 
+def _integer_demands(incoming, needed, batch):
+    # Convert fractional amounts to a common exact subunit once per supplier.
+    scale = math.lcm(needed.denominator, batch.denominator,
+                     *(v.denominator for _, used, kept in incoming for v in (used, kept)))
+    return ([(runs, int(used * scale), int(kept * scale)) for runs, used, kept in incoming],
+            int(needed * scale), int(batch * scale))
+
+
 def _latest_starts(requests, needed, batch, slots, duration, cancel):
     # Work on a negative timeline ending at tick zero. The latest deadline
     # gets the latest available slots; reserve enough batches for all earlier requests.
     busy = []
     free = slots
-    remaining = math.ceil(needed / batch)
+    remaining = (needed + batch - 1) // batch
     events = 0
     horizon = 0
     streams = (_requests(*request) for request in requests)
@@ -617,7 +640,7 @@ def _latest_starts(requests, needed, batch, slots, duration, cancel):
             raise InterruptedError
         due = min(-negative_due, horizon)
         needed -= quantity
-        earlier = math.ceil(needed / batch)
+        earlier = (needed + batch - 1) // batch
         pending = remaining - earlier
         remaining = earlier
         while pending:
@@ -645,13 +668,73 @@ def _source_window(incoming, needed, batch, slots, duration, cancel):
     for index, (back, quantity) in enumerate(heapq.merge(*streams)):
         if index % 1024 == 1023 and cancel is not None and cancel.is_set():
             return None
-        crafts = math.ceil(needed / batch)
+        crafts = (needed + batch - 1) // batch
         bound = -back - ((crafts + slots - 1) // slots) * duration
         first = bound if first is None else min(first, bound)
         needed -= quantity
-        if finish is None and math.ceil(needed / batch) < crafts:
+        if finish is None and (needed + batch - 1) // batch < crafts:
             finish = -back
     return first, finish
+
+
+def _supply_runs(incoming, needed, batch, slots, duration, cancel):
+    # Split off an isolated, regular stream at the early end of the timeline.
+    # Check the join for slot conflicts before using the compressed run.
+    longest = max(range(len(incoming)), key=lambda i: incoming[i][0][-1][3])
+    runs, used, kept = incoming[longest]
+    last, spacing, size, repeats = runs[-1]
+    volume = used * size
+    if kept or not volume or repeats < 2 or not spacing:
+        return _compress(_latest_starts(incoming, needed, batch, slots, duration, cancel))
+
+    prefix = incoming[:longest] + incoming[longest + 1:]
+    if len(runs) > 1:
+        prefix.append((runs[:-1], used, 0))
+    # Keep overlapping deadlines in the ordinary event scheduler.
+    skip = 0
+    for other, _, _ in prefix:
+        end, step, _, n = other[-1]
+        skip = max(skip, (last - end + step * (n - 1)) // spacing + 1)
+    if skip >= repeats:
+        return _compress(_latest_starts(incoming, needed, batch, slots, duration, cancel))
+    if skip:
+        prefix.append(([(last, spacing, size, skip)], used, 0))
+    n = repeats - skip
+    due = last - skip * spacing
+    if volume % (slots * batch) == 0 and spacing <= duration * (volume // (slots * batch)):
+        # Back-to-back full waves: downstream demand keeps every slot busy.
+        tail = (due - duration, duration, slots, n * (volume // (slots * batch)))
+    elif batch % volume == 0 and (batch // volume) * spacing * slots >= duration:
+        # Several identical requests share each batch. Anchor the grouping
+        # at the earliest request, leaving surplus at the latest deadline.
+        per_batch = batch // volume
+        offset = (n - 1) % per_batch
+        tail = (due - offset * spacing - duration, spacing * per_batch, 1,
+                (n + per_batch - 1) // per_batch)
+    else:
+        return _compress(_latest_starts(incoming, needed, batch, slots, duration, cancel))
+    if not prefix:
+        return [tail]
+    # Retain cumulative demand for exact batch rounding at the split.
+    events = _compress(_latest_starts(prefix, needed, batch, slots, duration, cancel))
+    if events:
+        end, step, _, count = events[-1]
+        earliest = end - step * (count - 1)
+        # Only starts within one craft duration of the join can overlap.
+        # At each proposed finish, count reserved slots from later jobs.
+        for i in range(tail[3]):
+            finish = tail[0] + duration - i * tail[1]
+            if finish <= earliest:
+                break
+            occupied = min(i, (duration - 1) // tail[1]) * tail[2]
+            for start, gap, size, length in reversed(events):
+                if start - gap * (length - 1) >= finish:
+                    break
+                overlap = length if not gap else min(length, (finish - 1 - start + gap * (length - 1)) // gap + 1)
+                occupied += size * overlap
+            if occupied + tail[2] > slots:
+                return _compress(_latest_starts(incoming, needed, batch, slots, duration, cancel))
+    return events + [tail]
 
 
 def schedule_plan(plan, machine_setting, cancel=None):
@@ -661,11 +744,13 @@ def schedule_plan(plan, machine_setting, cancel=None):
     # tighten upstream constraints, so this gives the minimum makespan.
     tasks = plan["tasks"]
     settings = {t["id"]: machine_setting(t["machine"]) for t in tasks}
+    tick_scale = math.lcm(*(Fraction(str(ticks)).denominator for _, ticks in settings.values()))
     unknown = {t["machine"] for t in tasks if settings[t["id"]][1] <= 0}
     requests = {}
     rows = []
     for task in tasks:
         slots, duration = settings[task["id"]]
+        duration = int(Fraction(str(duration)) * tick_scale)
         crafts = task["crafts"]
         groups = (crafts + slots - 1) // slots
         incoming = requests.pop(task["key"], [])
@@ -677,27 +762,28 @@ def schedule_plan(plan, machine_setting, cancel=None):
             if crafts % slots:
                 runs.append((-groups * duration, 0, crafts % slots, 1))
         else:
+            incoming, needed, batch = _integer_demands(incoming, task["needed"], task["batch"])
             consumer, used, kept = incoming[0]
             last, spacing, size, repeats = consumer[0]
             if (len(incoming) == len(consumer) == 1 and not kept
-                    and used * size == slots * task["batch"]):
+                    and used * size == slots * batch):
                 # One wave feeds exactly one downstream wave.
                 runs = [(last - duration, max(duration, spacing), slots, repeats)]
             elif not task["depends_on"]:
-                window = _source_window(incoming, task["needed"], task["batch"], slots, duration, cancel)
+                window = _source_window(incoming, needed, batch, slots, duration, cancel)
                 if window is None:
                     return None
                 first, finish = window
             else:
                 try:
-                    runs = _compress(_latest_starts(incoming, task["needed"], task["batch"],
-                                                    slots, duration, cancel))
+                    runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
                 except InterruptedError:
                     return None
         if runs:
             last, spacing, _, repeats = runs[-1]
             first = last - spacing * (repeats - 1)
             finish = runs[0][0] + duration
+        first, finish = Fraction(first, tick_scale), Fraction(finish, tick_scale)
         rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts, recipe_id=task["id"],
                          start=first, finish=finish, duration=finish - first,
                          unknown=bool(unknown)))

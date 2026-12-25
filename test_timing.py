@@ -1,4 +1,5 @@
 import unittest
+import random
 from itertools import product
 
 import desktop_app as app
@@ -39,6 +40,30 @@ def earliest_shared_finish(times, slots, batch, needs):
 
 
 class TimingTests(unittest.TestCase):
+    def test_compressed_runs_match_event_scheduler(self):
+        rng = random.Random(72)
+        def expand(runs):
+            return [start - i * gap for start, gap, size, length in runs
+                    for i in range(length) for _ in range(size)]
+
+        for _ in range(300):
+            slots, duration = rng.randint(1, 8), rng.randint(1, 15)
+            batch = rng.randint(1, 4)
+            used = rng.choice([1, batch, batch * slots, batch * slots * 2])
+            repeats = rng.randint(4, 50)
+            incoming = [([(-10, rng.randint(1, 8), 1, repeats)], used, 0)]
+            extra = rng.randint(0, 10)
+            if extra:
+                incoming.append(([(-1, rng.randint(1, 6), 1, extra)], 2, 0))
+            args = (incoming, repeats * used + extra * 2, batch, slots, duration, None)
+            reference = [t for t, count in app._latest_starts(*args) for _ in range(count)]
+            self.assertEqual(expand(app._supply_runs(*args)), reference, args)
+
+    def test_fractional_units_and_ticks(self):
+        recipes = [recipe("Oil", batch=0.125, unit="B"),
+                   recipe("Target", part("Oil", 62.5, "mB"))]
+        self.assertEqual(schedule(recipes, [2.5, 0.25], 4)["total_ticks"], 5.5)
+
     def test_pipeline(self):
         recipes = [recipe("Ingot"), recipe("Plate", part("Ingot")), recipe("Target", part("Plate"))]
         for count in (1, 100, 10**9):

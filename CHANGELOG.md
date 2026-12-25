@@ -8,6 +8,13 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.7.2 | 2026-12-25
+
+- Reduced calculation time for large production chains. The optimiser now
+  schedules the winning plan and ties instead of every provisional winner.
+- Repeating production runs use exact integer units and compressed schedules
+  where capacity permits. Conflicting requests use the event scheduler.
+
 ## V0.7.1 | 2026-12-25
 
 - Renaming a selected machine now updates its assigned recipes in the active
