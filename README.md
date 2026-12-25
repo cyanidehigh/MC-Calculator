@@ -110,8 +110,7 @@ the same rule after converting buckets to mB.
 
 **Surplus materials** lists leftover output, including any extra final
 items. Nothing carries over to the next calculation. Each material uses
-one route for its combined demand. Alternative routes are compared in
-isolation, not optimised across the entire factory.
+one route for its combined demand, chosen across the entire factory.
 
 ## Reusable Inputs
 
@@ -123,7 +122,23 @@ Use the **Doesn't use** checkbox on an input row for these items. The calculator
 
 You can add multiple recipes with the same output item.
 
-By default, the calculator compares available routes and picks the route with the lowest expanded raw/base material count. This is useful, but still basic: it does not yet understand rarity, EMC, energy, passive buffers, or global resource value.
+The calculator searches combinations of routes across the whole supply chain.
+It honours preferred routes and base materials, rejects circular dependencies,
+and ranks plans in this order, breaking ties at each step:
+
+1. Fewest distinct missing materials. Fully defined plans win whenever possible.
+2. Least total raw quantity, including missing inputs (items and mB added directly).
+3. Least leftover production, including the final output.
+4. Fewest crafts.
+5. Shortest parallel completion time. If timings are missing among tied plans,
+   known times are preferred and the time comparison is marked incomplete.
+
+Missing inputs remain in requirements and appear in red under **No recipe**.
+If all routes loop, select a different preferred route or mark a supply as a base material.
+
+The exact search runs in the background and skips branches that cannot win.
+Complex searches can still take a long time. **Cancel** returns the best plan
+evaluated so far, if any, without claiming it is optimal.
 
 For routes you know should always be used, tick:
 
@@ -168,6 +183,6 @@ If a machine/process does not have ticks per craft set, the time estimate will s
 
 - Recipes are entered manually.
 - Automatic route choice is based on expanded raw/base quantity, not custom material value.
-- Route choice is not yet a full global optimizer.
+- The optimiser does not mix recipes for a single material or model item rarity, EMC or energy.
 - Chance-based outputs should be entered as guaranteed recipes only, or handled manually.
 - Time estimates are a planning aid and may not match every mod's internal automation behavior.

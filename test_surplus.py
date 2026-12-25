@@ -72,6 +72,7 @@ class SurplusTests(unittest.TestCase):
 
     def test_circular_input_stops(self):
         self.routes = [recipe("Target", part("A")), recipe("A", part("Target"))]
-        plan = self.plan()
-        self.assertTrue(plan["warnings"])
-        self.assertEqual(plan["raw"]["target::item"]["amount"], 1)
+        with self.assertRaisesRegex(ValueError, "No acyclic route"):
+            self.plan()
+        self.routes.append(recipe("A", part("Ore"), route="valid"))
+        self.assertIn("valid", self.plan()["crafts"])
