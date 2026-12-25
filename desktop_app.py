@@ -689,6 +689,45 @@ def schedule_plan(plan, machine_setting):
     }
 
 
+def suggestions(values, text):
+    query = text.strip().casefold()
+    return sorted((v for v in values if query in v.casefold()),
+                  key=lambda v: (v.casefold() != query, not v.casefold().startswith(query), v.casefold()))
+
+
+def material_catalog(profile):
+    names, units, inputs = {}, {}, {}
+    outputs = set(profile.base_materials)
+
+    def remember(name, unit):
+        names.setdefault(name.lower(), name)
+        units.setdefault(name.lower(), set()).add(unit)
+
+    for recipe in profile.recipes:
+        remember(recipe.output, recipe.output_unit)
+        outputs.add(material_key(recipe.output, recipe.output_unit))
+    for recipe in profile.recipes:
+        for part in recipe.inputs:
+            name, unit = part["item"], normalize_unit(part.get("unit"))
+            remember(name, unit)
+            key = material_key(name, unit)
+            if key not in outputs:
+                inputs.setdefault(key, (name, unit))
+    for key in profile.base_materials:
+        name, _, kind = key.rpartition("::")
+        if name and name not in names:
+            remember(name, "mB" if kind == "fluid" else "item")
+    return names, units, inputs
+
+
+def matches_recipe(recipe, query, fields):
+    if not query:
+        return True
+    return (("Outputs" in fields and query in recipe.output.casefold())
+            or ("Machine" in fields and query in recipe.machine.casefold())
+            or ("Inputs" in fields and any(query in p["item"].casefold() for p in recipe.inputs)))
+
+
 class CalculatorApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -777,6 +816,87 @@ class CalculatorApp(tk.Tk):
         combo.configure(postcommand=lambda widget=combo: self.style_combobox_popup(widget))
         self.style_combobox_popup(combo)
 
+    def autocomplete(self, parent, variable, unit=None):
+        combo = ttk.Combobox(parent, textvariable=variable, width=14)
+        self.prepare_combobox(combo)
+        box = self.suggestion_box
+
+        def values():
+            if unit is None:
+                return [entry["name"] for entry in self.machine_options().values()]
+            return self.material_names.values()
+
+        def sync(_event=None):
+            if unit is not None:
+                choices = self.material_units.get(variable.get().strip().lower(), set())
+                if len(choices) == 1:
+                    unit.set(next(iter(choices)))
+
+        def post():
+            self.hide_suggestions()
+            combo["values"] = suggestions(values(), "")
+            self.style_combobox_popup(combo)
+
+        def update(event):
+            if event.keysym in ("Up", "Down", "Return", "KP_Enter", "Escape", "Tab",
+                                "Left", "Right", "Home", "End", "Shift_L", "Shift_R"):
+                return
+            text = variable.get().strip()
+            sync()
+            matches = suggestions(values(), text) if text else []
+            if not matches:
+                self.hide_suggestions()
+                return
+            box.delete(0, tk.END)
+            box.insert(tk.END, *matches)
+            box.configure(height=min(8, len(matches)))
+            box.selection_set(0)
+            x = combo.winfo_rootx() - self.winfo_rootx()
+            y = combo.winfo_rooty() - self.winfo_rooty()
+            width = min(max(280, combo.winfo_width()), self.winfo_width())
+            below = y + combo.winfo_height()
+            top = below if below + box.winfo_reqheight() <= self.winfo_height() else y - box.winfo_reqheight()
+            box.place(x=min(x, self.winfo_width() - width), y=max(0, top), width=width)
+            box.lift()
+            self.suggestion_owner = combo
+
+        def navigate(event):
+            if self.suggestion_owner is not combo:
+                return
+            if event.keysym in ("Up", "Down"):
+                index = box.curselection()[0] + (1 if event.keysym == "Down" else -1)
+                index = max(0, min(index, box.size() - 1))
+                box.selection_clear(0, tk.END)
+                box.selection_set(index)
+                box.see(index)
+            elif event.keysym == "Escape":
+                self.hide_suggestions()
+            else:
+                self.accept_suggestion(box.curselection()[0])
+            return "break"
+
+        combo.configure(postcommand=post)
+        combo.bind("<<ComboboxSelected>>", sync)
+        combo.bind("<KeyRelease>", update)
+        for key in ("Up", "Down", "Return", "KP_Enter", "Escape"):
+            combo.bind(f"<{key}>", navigate)
+        for event in ("<FocusOut>", "<Destroy>", "<MouseWheel>"):
+            combo.bind(event, lambda e: self.hide_suggestions() if self.suggestion_owner is combo else None)
+        return combo
+
+    def hide_suggestions(self):
+        self.suggestion_box.place_forget()
+        self.suggestion_owner = None
+
+    def accept_suggestion(self, index):
+        combo = self.suggestion_owner
+        if combo:
+            combo.set(self.suggestion_box.get(index))
+            combo.icursor(tk.END)
+            combo.event_generate("<<ComboboxSelected>>")
+            self.hide_suggestions()
+        return "break"
+
     def style_combobox_popup(self, combo):
         try:
             popdown = combo.tk.call("ttk::combobox::PopdownWindow", combo)
@@ -790,6 +910,13 @@ class CalculatorApp(tk.Tk):
             pass
 
     def build_ui(self):
+        self.suggestion_owner = None
+        self.suggestion_box = tk.Listbox(self, exportselection=False, takefocus=False,
+                                         bg=COLORS["field"], fg=COLORS["text"],
+                                         selectbackground=COLORS["select"], selectforeground=COLORS["text"],
+                                         font=("Segoe UI", 10), activestyle="none")
+        self.suggestion_box.bind("<Button-1>", lambda e: self.accept_suggestion(e.widget.nearest(e.y)))
+        self.bind("<Button-1>", lambda e: self.hide_suggestions())
         root = ttk.Frame(self, padding=12)
         root.pack(fill="both", expand=True)
         root.columnconfigure(0, weight=0, minsize=320)
@@ -828,15 +955,42 @@ class CalculatorApp(tk.Tk):
         ttk.Button(buttons, text="Save", command=self.save_current_profile).pack(side="left", padx=(0, 6))
         ttk.Button(buttons, text="Machines", command=self.edit_machines).pack(side="left")
 
-        ttk.Label(self.sidebar, text="Recipes", font=("Segoe UI", 13, "bold")).grid(row=4, column=0, columnspan=2, sticky="w", pady=(16, 6))
-        self.recipe_tree = ttk.Treeview(self.sidebar, columns=("route",), show="tree headings", height=25)
+        ttk.Label(self.sidebar, text="Search recipes", font=("Segoe UI", 13, "bold")).grid(row=4, column=0, columnspan=2, sticky="w", pady=(6, 6))
+        browser = ttk.Frame(self.sidebar, style="Panel.TFrame")
+        browser.grid(row=5, column=0, columnspan=2, sticky="nsew")
+        browser.columnconfigure(0, weight=1)
+        browser.rowconfigure(3, weight=1)
+        self.search_var = tk.StringVar()
+        self.search_entry = ttk.Entry(browser, textvariable=self.search_var)
+        self.search_entry.grid(row=0, column=0, sticky="ew")
+        ttk.Button(browser, text="Clear", width=6, command=lambda: self.search_var.set("")).grid(row=0, column=1)
+        self.search_entry.bind("<Escape>", lambda e: self.search_var.set(""))
+        fields = ttk.Frame(browser, style="Panel.TFrame")
+        fields.grid(row=1, column=0, columnspan=2, sticky="w", pady=4)
+        self.search_fields = {}
+        for label in ("Outputs", "Inputs", "Machine"):
+            flag = tk.BooleanVar(value=label == "Outputs")
+            self.search_fields[label] = flag
+            ttk.Checkbutton(fields, text=label, variable=flag, command=self.filter_recipes).pack(side="left", padx=(0, 8))
+        self.filter_var = tk.StringVar(value="All recipes")
+        status = ttk.Combobox(browser, textvariable=self.filter_var, state="readonly",
+                              values=("All recipes", "Multiple routes", "Preferred routes",
+                                      "Base materials", "Missing recipes"))
+        self.prepare_combobox(status)
+        status.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        self.filter_var.trace_add("write", self.filter_recipes)
+        self.search_var.trace_add("write", self.filter_recipes)
+        self.recipe_tree = ttk.Treeview(browser, columns=("route",), show="tree headings", height=6)
         self.recipe_tree.heading("#0", text="Output")
         self.recipe_tree.heading("route", text="Route")
         self.recipe_tree.column("#0", width=190, stretch=True)
         self.recipe_tree.column("route", width=110, stretch=True)
         self.recipe_tree.tag_configure("desired", foreground=COLORS["green"])
         self.recipe_tree.tag_configure("base", foreground=COLORS["gold"])
-        self.recipe_tree.grid(row=5, column=0, columnspan=2, sticky="nsew")
+        self.recipe_tree.tag_configure("missing", foreground=COLORS["red"])
+        self.recipe_tree.grid(row=3, column=0, columnspan=2, sticky="nsew")
+        self.recipe_tree.bind("<Double-1>", self.start_missing_recipe)
+        self.recipe_tree.bind("<Return>", self.start_missing_recipe)
         self.recipe_tree.bind("<<TreeviewSelect>>", self.select_recipe)
 
         self.status = ttk.Label(self.sidebar, text="", style="Muted.TLabel", wraplength=280)
@@ -845,9 +999,18 @@ class CalculatorApp(tk.Tk):
         logo = ttk.Frame(self.sidebar, style="Logo.TFrame", padding=10)
         logo.grid(row=7, column=0, columnspan=2, sticky="ew")
         logo.columnconfigure(0, weight=1)
-        loaded_logo = self.load_logo_image(max_width=260, max_height=150)
+        loaded_logo = self.load_logo_image(max_width=260, max_height=96)
         if loaded_logo:
-            ttk.Label(logo, image=loaded_logo, style="Logo.TLabel").grid(row=0, column=0, sticky="ew")
+            image = ttk.Label(logo, image=loaded_logo, style="Logo.TLabel")
+            image.grid(row=0, column=0, sticky="ew")
+
+            def fit_logo(event):
+                if event.height < 680:
+                    image.grid_remove()
+                else:
+                    image.grid()
+
+            self.sidebar.bind("<Configure>", fit_logo)
         else:
             mark = tk.Canvas(logo, width=42, height=42, bg=COLORS["panel_2"], highlightthickness=0)
             mark.grid(row=0, column=0, sticky="w")
@@ -880,23 +1043,24 @@ class CalculatorApp(tk.Tk):
 
         ttk.Label(editor, text="Output item").grid(row=1, column=0, sticky="w", pady=(12, 4))
         self.output_var = tk.StringVar()
-        ttk.Entry(editor, textvariable=self.output_var).grid(row=1, column=1, sticky="ew", padx=(6, 14), pady=(12, 4))
+        self.output_unit_var = tk.StringVar(value="item")
+        self.output_entry = self.autocomplete(editor, self.output_var, self.output_unit_var)
+        self.output_entry.grid(row=1, column=1, sticky="ew", padx=(6, 14), pady=(12, 4))
 
         ttk.Label(editor, text="Output amount").grid(row=1, column=2, sticky="w", pady=(12, 4))
         self.output_amount_var = tk.StringVar(value="1")
         output_amount_frame = ttk.Frame(editor, style="Panel.TFrame")
         output_amount_frame.grid(row=1, column=3, sticky="ew", padx=(6, 0), pady=(12, 4))
         output_amount_frame.columnconfigure(0, weight=1)
-        ttk.Entry(output_amount_frame, textvariable=self.output_amount_var, width=10).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.output_unit_var = tk.StringVar(value="item")
+        self.output_amount_entry = ttk.Entry(output_amount_frame, textvariable=self.output_amount_var, width=10)
+        self.output_amount_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         self.output_unit_combo = ttk.Combobox(output_amount_frame, textvariable=self.output_unit_var, values=UNIT_OPTIONS, state="readonly", width=6)
         self.prepare_combobox(self.output_unit_combo)
         self.output_unit_combo.grid(row=0, column=1)
 
         ttk.Label(editor, text="Machine or process").grid(row=2, column=0, sticky="w", pady=4)
         self.machine_var = tk.StringVar()
-        self.machine_combo = ttk.Combobox(editor, textvariable=self.machine_var)
-        self.prepare_combobox(self.machine_combo)
+        self.machine_combo = self.autocomplete(editor, self.machine_var)
         self.machine_combo.grid(row=2, column=1, sticky="ew", padx=(6, 14), pady=4)
 
         route_options = ttk.Frame(editor, style="Panel.TFrame")
@@ -958,10 +1122,9 @@ class CalculatorApp(tk.Tk):
 
         ttk.Label(calc, text="Desired item").grid(row=1, column=0, sticky="w", pady=(12, 4))
         self.target_var = tk.StringVar()
-        self.target_entry = ttk.Combobox(calc, textvariable=self.target_var)
-        self.prepare_combobox(self.target_entry)
+        self.target_unit_var = tk.StringVar(value="item")
+        self.target_entry = self.autocomplete(calc, self.target_var, self.target_unit_var)
         self.target_entry.grid(row=2, column=0, sticky="ew", padx=(0, 10))
-        self.target_entry.bind("<<ComboboxSelected>>", self.sync_target_unit)
 
         ttk.Label(calc, text="Amount").grid(row=1, column=1, sticky="w", pady=(12, 4))
         self.target_amount_var = tk.StringVar(value="1")
@@ -969,7 +1132,6 @@ class CalculatorApp(tk.Tk):
         target_amount_frame.grid(row=2, column=1, sticky="ew", padx=(0, 10))
         target_amount_frame.columnconfigure(0, weight=1)
         ttk.Entry(target_amount_frame, textvariable=self.target_amount_var, width=10).grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.target_unit_var = tk.StringVar(value="item")
         self.target_unit_combo = ttk.Combobox(target_amount_frame, textvariable=self.target_unit_var, values=UNIT_OPTIONS, state="readonly", width=6)
         self.prepare_combobox(self.target_unit_combo)
         self.target_unit_combo.grid(row=0, column=1)
@@ -1025,10 +1187,54 @@ class CalculatorApp(tk.Tk):
         self.set_status(f"Saving to {PROFILE_ROOT}")
 
     def refresh_recipe_list(self):
+        self.hide_suggestions()
+        self.material_names, self.material_units, self.missing = material_catalog(self.active_profile)
+        if getattr(self, "browser_profile", None) is not self.active_profile:
+            self.browser_profile = self.active_profile
+            self.target_var.set("")
+            self.target_unit_var.set("item")
+            for name, flag in self.search_fields.items():
+                flag.set(name == "Outputs")
+            self.search_var.set("")
+            self.filter_var.set("All recipes")
+        self.filter_recipes()
+
+    def filter_recipes(self, *_):
+        query = self.search_var.get().strip().casefold()
+        fields = {name for name, flag in self.search_fields.items() if flag.get()}
+        if not fields:
+            self.search_fields["Outputs"].set(True)
+            fields.add("Outputs")
+        mode = self.filter_var.get()
+        if not getattr(self, "was_searching", False):
+            self.expanded_outputs = {i for i in self.recipe_tree.get_children() if self.recipe_tree.item(i, "open")}
+        self.was_searching = bool(query) or mode == "Preferred routes"
         self.recipe_tree.delete(*self.recipe_tree.get_children())
+        if mode == "Missing recipes":
+            for key, (name, unit) in sorted(self.missing.items()):
+                if query in name.casefold():
+                    self.recipe_tree.insert("", tk.END, iid="missing::" + key, text=name,
+                                            values=(f"No recipe ({unit})",), tags=("missing",))
+            return
         recipes_by_output = group_recipes(self.active_profile.recipes)
         for output in sorted(recipes_by_output):
-            recipes = sorted(recipes_by_output[output], key=lambda current: (current.machine.lower(), current.id))
+            group = recipes_by_output[output]
+            preferred_id = self.active_profile.preferred_routes.get(output)
+            recipes = []
+            for recipe in group:
+                if not matches_recipe(recipe, query, fields):
+                    continue
+                if mode == "Multiple routes" and sum(unit_kind(r.output_unit) == unit_kind(recipe.output_unit)
+                                                     for r in group) < 2:
+                    continue
+                if mode == "Preferred routes" and recipe.id != preferred_id:
+                    continue
+                if mode == "Base materials" and material_key(output, recipe.output_unit) not in self.active_profile.base_materials:
+                    continue
+                recipes.append(recipe)
+            if not recipes:
+                continue
+            recipes.sort(key=lambda current: (current.machine.lower(), current.id))
             first_recipe = recipes[0]
             parent_id = self.recipe_parent_id(output)
             route_count = len(recipes)
@@ -1039,11 +1245,11 @@ class CalculatorApp(tk.Tk):
                 "",
                 tk.END,
                 iid=parent_id,
+                open=parent_id in self.expanded_outputs or self.was_searching,
                 text=first_recipe.output,
                 values=(f"{route_count} route{'s' if route_count != 1 else ''}",),
                 tags=tuple(parent_tags),
             )
-            preferred_id = self.active_profile.preferred_routes.get(output)
             for recipe in recipes:
                 route_name = recipe.machine or "Recipe"
                 marker = "* " if recipe.id == preferred_id else ""
@@ -1056,25 +1262,28 @@ class CalculatorApp(tk.Tk):
                     values=(f"x{recipe_amount_text(recipe.output_amount, recipe.output_unit)}",),
                     tags=tags,
                 )
-        outputs = sorted({recipe.output for recipe in self.active_profile.recipes}, key=str.lower)
-        if hasattr(self, "target_entry"):
-            self.target_entry["values"] = outputs
-        machines = sorted({recipe.machine for recipe in self.active_profile.recipes if recipe.machine}, key=str.lower)
-        if hasattr(self, "machine_combo"):
-            self.machine_combo["values"] = machines
+
+    def start_missing_recipe(self, event):
+        if self.filter_var.get() != "Missing recipes":
+            return
+        tree = self.recipe_tree
+        row = tree.focus() if event.keysym == "Return" else tree.identify_row(event.y)
+        key = row.removeprefix("missing::")
+        if key not in self.missing:
+            return "break"
+        name, unit = self.missing[key]
+        self.clear_recipe_form()
+        self.output_var.set(name)
+        self.output_unit_var.set(unit)
+        self.output_amount_entry.focus_set()
+        self.output_amount_entry.selection_range(0, tk.END)
+        return "break"
 
     def set_status(self, text):
         self.status.config(text=text)
 
     def recipe_parent_id(self, output):
         return f"output::{output}"
-
-    def sync_target_unit(self, _event=None):
-        target = self.target_var.get().strip().lower()
-        for recipe in self.active_profile.recipes:
-            if recipe.output.lower() == target:
-                self.target_unit_var.set(recipe.output_unit)
-                return
 
     def report_callback_exception(self, exc, value, traceback):
         if issubclass(exc, SaveError):
@@ -1470,7 +1679,7 @@ class CalculatorApp(tk.Tk):
         amount_var = tk.StringVar(value=str(amount))
         unit_var = tk.StringVar(value=normalize_unit(unit))
         kept_var = tk.BooleanVar(value=not consumed)
-        ttk.Entry(row, textvariable=item_var).grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.autocomplete(row, item_var, unit_var).grid(row=0, column=0, sticky="ew", padx=(0, 8))
         ttk.Entry(row, textvariable=amount_var, width=12).grid(row=0, column=1, padx=(0, 8))
         unit_combo = ttk.Combobox(row, textvariable=unit_var, values=UNIT_OPTIONS, state="readonly", width=6)
         self.prepare_combobox(unit_combo)
@@ -1480,7 +1689,7 @@ class CalculatorApp(tk.Tk):
         self.input_rows.append((row, item_var, amount_var, unit_var, kept_var))
         row.bind("<MouseWheel>", self.scroll_inputs)
         for child in row.winfo_children():
-            child.bind("<MouseWheel>", self.scroll_inputs)
+            child.bind("<MouseWheel>", self.scroll_inputs, add="+")
         self.after_idle(lambda: self.inputs_canvas.yview_moveto(1.0))
 
     def remove_input_row(self, row):

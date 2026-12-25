@@ -76,6 +76,23 @@ The result shows:
 - time estimate
 - route choices and supply-chain summary
 
+## Finding Recipes
+
+Start typing an ingredient, output, desired item or machine to see matches
+from the active profile. Choose with the mouse or arrow keys and Enter.
+Escape dismisses suggestions. New names are always allowed. Selecting a
+material sets its unit when only one unit is known.
+
+Use **Search recipes** to filter by output, input or machine. Checked fields
+are combined: a match in any one is enough. Select **Inputs** to find recipes
+that use a particular material. The dropdown also filters for multiple
+routes, preferred routes, base materials or missing recipes.
+
+**Missing recipes** lists referenced materials without a recipe or base
+designation. Search this list by material name. Double-click a row or press
+Enter to start a fresh recipe with its name and unit filled in. Save any
+current edits first. Saving the new recipe removes it from the missing list.
+
 ## Recipes
 
 Each recipe has:
