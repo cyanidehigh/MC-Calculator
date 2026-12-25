@@ -28,6 +28,12 @@ class DesktopTests(unittest.TestCase):
         self.w.show()
         self.app.processEvents()
 
+    def click_recipe(self, item):
+        tree = self.w.tree
+        tree.scrollToItem(item)
+        self.app.processEvents()
+        QTest.mouseClick(tree.viewport(), ui.Qt.LeftButton, pos=tree.visualItemRect(item).center())
+
     def test_edit_missing_and_calculate(self):
         w = self.w
         w.output.setEditText("Plate")
@@ -37,7 +43,7 @@ class DesktopTests(unittest.TestCase):
         w.inputs[0][3].setCurrentText("mB")
         w.save_recipe()
         original = w.profile.recipes[0].id
-        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        self.click_recipe(w.tree.topLevelItem(0).child(0))
         w.quantity.setText("3")
         w.save_recipe()
         self.assertEqual(w.profile.preferred_routes["plate"], original)
@@ -65,7 +71,7 @@ class DesktopTests(unittest.TestCase):
         w.out_unit.setCurrentText("mB")
         w.save_recipe()
         w.tree.setFocus()
-        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        self.click_recipe(w.tree.topLevelItem(0).child(0))
         w.amount.setText("750")
         w.clear()
         w.output.setEditText("Copper")
@@ -75,8 +81,27 @@ class DesktopTests(unittest.TestCase):
         w.tree.setFocus()
         self.app.processEvents()
         self.assertEqual(w.request()[1:], ("Water", "750", "mB"))
-        w.tree.setCurrentItem(w.tree.topLevelItem(0))
+        self.click_recipe(w.tree.topLevelItem(0))
         self.assertEqual(w.target.currentText(), "Copper")
+
+    def test_dropdown_survives_automatic_row_selection(self):
+        w = self.w
+        for name in ("Copper", "Water"):
+            w.output.setEditText(name)
+            w.save_recipe()
+        w.target.showPopup()
+        w.target.setCurrentIndex(w.target.findText("Water"))
+        w.target.hidePopup()
+        w.target_unit.setCurrentText("mB")
+        w.amount.setText("750")
+        w.output.setEditText("Aluminium")
+        w.save_recipe()
+        w.tree.setCurrentItem(w.tree.topLevelItem(0))
+        w.target.showPopup()
+        self.app.processEvents()
+        self.assertEqual(w.target.view().currentIndex().data(), "Water")
+        w.target.hidePopup()
+        self.assertEqual(w.request()[1:], ("Water", "750", "mB"))
 
     def test_long_recipe(self):
         w = self.w

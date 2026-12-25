@@ -5,7 +5,7 @@ from concurrent.futures import Future
 from copy import deepcopy
 from threading import Event, Thread
 
-from PySide6.QtCore import Qt, QTimer, QStringListModel
+from PySide6.QtCore import Qt, QTimer, QStringListModel, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCursor, QTextCharFormat, QPalette
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame,
@@ -168,11 +168,15 @@ class Suggest(QComboBox):
 
     def showPopup(self):
         current = self.currentText()
-        self.clear()
-        self.addItems(core.suggestions(self.options(), ""))
-        self.setCurrentIndex(self.findText(current))
+        values = core.suggestions(self.options(), "")
+        if self.count() != len(values) or any(self.itemText(i) != v for i, v in enumerate(values)):
+            self.clear()
+            self.addItems(values)
+        self.setCurrentIndex(self.findText(current, Qt.MatchFixedString))
         self.setEditText(current)
         super().showPopup()
+        if self.currentIndex() >= 0:
+            self.view().scrollTo(self.model().index(self.currentIndex(), 0), QAbstractItemView.PositionAtCenter)
 
     def wheelEvent(self, event):
         event.ignore()
@@ -180,6 +184,17 @@ class Suggest(QComboBox):
     def setEditText(self, text):
         super().setEditText(text)
         self.lineEdit().setCursorPosition(0)
+
+
+class RecipeTree(QTreeWidget):
+    navigated = Signal(object, int)
+
+    def keyPressEvent(self, event):
+        before = self.currentItem()
+        super().keyPressEvent(event)
+        current = self.currentItem()
+        if current and current is not before:
+            self.navigated.emit(current, 0)
 
 
 def table(headers):
@@ -276,7 +291,7 @@ class CalculatorApp(QMainWindow):
         self.mode = combo(["All recipes", "Multiple routes", "Preferred routes", "Base materials", "Missing recipes"])
         self.mode.activated.connect(self.filter)
         box.addWidget(self.mode)
-        self.tree = QTreeWidget()
+        self.tree = RecipeTree()
         self.tree.setHeaderLabels(["Output", "Routes"])
         self.tree.setAlternatingRowColors(True)
         self.tree.setUniformRowHeights(True)
@@ -284,10 +299,11 @@ class CalculatorApp(QMainWindow):
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        # Focus can move to the first row after a refresh without selecting it.
-        self.tree.itemSelectionChanged.connect(self.select)
+        # A rebuild can select the first row. Only explicit user actions set the target.
         self.tree.itemClicked.connect(self.activate)
+        self.tree.navigated.connect(self.activate)
         self.tree.itemActivated.connect(self.open_missing)
+        self.tree.itemActivated.connect(self.activate)
         box.addWidget(self.tree, 1)
         if self.logo:
             mark = QLabel()
@@ -443,20 +459,14 @@ class CalculatorApp(QMainWindow):
         self.count.setText(str(tree.topLevelItemCount()) + " shown")
 
     def activate(self, node, column):
-        if node.parent() and node.data(0, ROLE) != self.edit_id:
-            self.select()
-
-    def select(self):
-        selected = self.tree.selectedItems()
-        if not selected or self.mode.currentText() == "Missing recipes":
+        if self.mode.currentText() == "Missing recipes":
             return
-        node = selected[0]
         entry = node.child(0) if node.childCount() else node
         recipe = next((r for r in self.profile.recipes if r.id == entry.data(0, ROLE)), None)
         if recipe:
             self.target.setEditText(recipe.output)
             self.target_unit.setCurrentText(recipe.output_unit)
-            if node.parent():
+            if node.parent() and self.edit_id != recipe.id:
                 self.clear(recipe)
 
     def open_missing(self, node, column):
