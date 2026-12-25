@@ -1,0 +1,803 @@
+"""PySide6 desktop interface. Profile storage and scheduling live in desktop_app."""
+import math
+import sys
+from concurrent.futures import Future
+from copy import deepcopy
+from threading import Event, Thread
+
+from PySide6.QtCore import Qt, QTimer, QStringListModel
+from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCursor, QTextCharFormat, QPalette
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame,
+    QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
+    QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
+    QTableWidget, QTableWidgetItem, QTextEdit, QTreeWidget, QTreeWidgetItem,
+    QVBoxLayout, QWidget, QAbstractItemView, QLayout,
+)
+
+import desktop_app as core
+
+GOLD, GREEN, RED = "#e9a323", "#68c47c", "#f06464"
+CYAN, BLUE, ORANGE = "#63cecf", "#83baff", "#ffac65"
+ROLE = Qt.ItemDataRole.UserRole
+
+STYLE = """
+QWidget { color:#f2f2f2; font:10pt "Segoe UI"; background:transparent; }
+QMainWindow, QDialog, QMessageBox, QInputDialog, QToolTip { background:#101010; }
+QFrame#panel { background:#191919; border:1px solid #343434; border-radius:6px; }
+QLabel#heading { font:600 14pt "Segoe UI"; }
+QLabel#sub { font:600 11pt "Segoe UI"; }
+QLabel#brand { font:700 17pt "Segoe UI"; color:#e9a323; }
+QLabel#muted { color:#b4b4b4; font:9pt "Segoe UI"; }
+QLineEdit, QComboBox, QAbstractItemView, QTextEdit {
+ background:#111; alternate-background-color:#1e1e1e; border:1px solid #404040;
+ border-radius:4px; selection-background-color:#61471f; selection-color:white;
+}
+QLineEdit,QComboBox { padding:3px 7px; min-height:21px; }
+QComboBox QLineEdit { border:none; padding:0px; }
+QComboBox QAbstractItemView { background:#191919; color:white; selection-background-color:#61471f; }
+QLineEdit:focus,QComboBox:focus,QAbstractItemView:focus,QTextEdit:focus { border-color:#e9a323; }
+QPushButton { padding:5px 10px; min-height:18px; border:1px solid #414141;
+ border-radius:4px; background:#292929; font-weight:600; }
+QPushButton:hover { background:#383838; border-color:#666; }
+QPushButton#primary { background:#e9a323; color:#111; border-color:#e9a323; }
+QPushButton#primary:hover { background:#ffbd45; }
+QPushButton#danger { background:#361d1d; color:#ff9898; border-color:#633; }
+QPushButton#danger:hover { background:#582625; }
+QPushButton:focus { border-color:#ffcf78; }
+QPushButton:pressed,QPushButton#primary:pressed,QPushButton#danger:pressed { background:#704914; color:white; }
+QPushButton:disabled,QPushButton#danger:disabled,QPushButton#primary:disabled { background:#242424; color:#828282; border-color:#333; }
+QHeaderView::section { background:#292929; color:#ddd; padding:5px; border:none; text-align:left; }
+QTreeView::item { min-height:26px; }
+QTreeView::item:hover, QTableView::item:hover { background:#3a3020; }
+QTextEdit { font:10pt "Consolas"; padding:7px; }
+QCheckBox { spacing:5px; }
+QCheckBox::indicator { width:15px; height:15px; }
+QCheckBox::indicator:unchecked { border:1px solid #777; border-radius:3px; background:#111; }
+QCheckBox::indicator:checked { background:#e9a323; border:3px solid #594320; border-radius:3px; width:11px; height:11px; }
+QSplitter::handle { background:#101010; }
+QSplitter::handle:hover { background:#79551b; }
+QScrollArea { border:0; }
+QScrollBar:vertical { background:#191919; width:11px; }
+QScrollBar:horizontal { background:#191919; height:11px; }
+QScrollBar::handle { background:#494949; border-radius:4px; min-height:20px; min-width:20px; }
+QScrollBar::add-line,QScrollBar::sub-line { width:0;height:0; }
+QScrollBar::add-page,QScrollBar::sub-page { background:none; }
+"""
+
+
+def label(text, style="muted"):
+    w = QLabel(text)
+    w.setTextFormat(Qt.TextFormat.PlainText)
+    w.setObjectName(style)
+    return w
+
+
+def button(text, action, style=""):
+    b = QPushButton(text)
+    b.setObjectName(style)
+    b.clicked.connect(lambda: action())
+    return b
+
+
+def row(*widgets):
+    layout = QHBoxLayout()
+    layout.setSpacing(6)
+    for widget in widgets:
+        if widget is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(widget, 1 if isinstance(widget, Suggest) else 0)
+    return layout
+
+
+def panel():
+    w = QFrame()
+    w.setObjectName("panel")
+    layout = QVBoxLayout(w)
+    layout.setContentsMargins(13, 11, 13, 11)
+    layout.setSpacing(7)
+    return w, layout
+
+
+def combo(values):
+    w = QComboBox()
+    w.addItems(values)
+    if values == core.UNIT_OPTIONS:
+        w.setFixedWidth(76)
+    w.setMaxVisibleItems(12)
+    return w
+
+
+def number(value="1"):
+    w = QLineEdit(value)
+    w.setFixedWidth(85)
+    w.setAlignment(Qt.AlignRight)
+    return w
+
+
+def positive(field):
+    n = float(field.text())
+    if not math.isfinite(n) or n <= 0:
+        raise ValueError("Amounts must be finite and greater than zero.")
+    return n
+
+
+class Suggest(QComboBox):
+    def __init__(self, owner, unit=None):
+        super().__init__()
+        self.owner, self.unit = owner, unit
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.NoInsert)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(95)
+        self.matches = QStringListModel(self)
+        completion = QCompleter(self.matches, self)
+        completion.setCompletionMode(QCompleter.UnfilteredPopupCompletion)
+        completion.setCaseSensitivity(Qt.CaseInsensitive)
+        self.setCompleter(None)
+        self.completion = completion
+        self.lineEdit().setCompleter(completion)
+        self.lineEdit().textEdited.connect(self.suggest)
+        self.textActivated.connect(self.sync)
+        completion.activated[str].connect(self.choose)
+
+    def choose(self, name):
+        self.setEditText(name)
+        self.sync(name)
+
+    def options(self):
+        if self.unit is None:
+            return self.owner.machine_names()
+        return self.owner.names.values()
+
+    def sync(self, name):
+        if self.unit is not None:
+            units = self.owner.units.get(name.strip().lower(), set())
+            if len(units) == 1:
+                self.unit.setCurrentText(next(iter(units)))
+
+    def suggest(self, text):
+        values = core.suggestions(self.options(), text) if text.strip() else []
+        self.matches.setStringList(values)
+        self.sync(text)
+        if values:
+            self.completion.complete()
+        else:
+            self.completion.popup().hide()
+
+    def showPopup(self):
+        current = self.currentText()
+        self.clear()
+        self.addItems(core.suggestions(self.options(), ""))
+        self.setCurrentIndex(self.findText(current))
+        self.setEditText(current)
+        super().showPopup()
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+    def setEditText(self, text):
+        super().setEditText(text)
+        self.lineEdit().setCursorPosition(0)
+
+
+def table(headers):
+    w = QTableWidget(0, len(headers))
+    w.setHorizontalHeaderLabels(headers)
+    w.setMinimumSize(120, 70)
+    w.verticalHeader().hide()
+    w.verticalHeader().setDefaultSectionSize(26)
+    w.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+    w.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+    w.horizontalHeader().setMinimumSectionSize(60)
+    w.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    w.setShowGrid(False)
+    w.setAlternatingRowColors(True)
+    w.setSelectionBehavior(QAbstractItemView.SelectRows)
+    w.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    return w
+
+
+def fill(w, rows, numeric):
+    w.setRowCount(len(rows))
+    for i, values in enumerate(rows):
+        for j, value in enumerate(values):
+            cell = QTableWidgetItem(str(value))
+            cell.setToolTip(str(value))
+            if j in numeric:
+                cell.setFont(QFont("Consolas", 10))
+                cell.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            w.setItem(i, j, cell)
+
+
+class CalculatorApp(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"MCCalculator V{core.APP_VERSION}")
+        self.resize(1440, 940)
+        self.setMinimumSize(1050, 680)
+        self.profiles = core.load_profiles()
+        self.inputs = []
+        self.future = None
+        self.revision = 0
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.finish)
+        self.logo = next((str(p) for p in core.LOGO_PATHS if p.exists()), "")
+        if self.logo:
+            self.setWindowIcon(QIcon(self.logo))
+        central = QWidget()
+        self.setCentralWidget(central)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(12, 8, 12, 12)
+        self.status = label("")
+        root.addLayout(row(label("MCCalculator", "brand"), label("  Production Chain Calculator"),
+                           None, self.status, label(f"   V{core.APP_VERSION}", "sub")))
+        split = QSplitter()
+        root.addWidget(split)
+        main = QSplitter(Qt.Vertical)
+        split.addWidget(self.sidebar())
+        split.addWidget(main)
+        main.addWidget(self.editor())
+        main.addWidget(self.calculator())
+        for s in (main, split):
+            s.setChildrenCollapsible(False)
+            s.setHandleWidth(9)
+        main.setSizes([370, 510])
+        split.setSizes([340, 1100])
+        split.setStretchFactor(1, 1)
+        self.switch(next((i for i, p in enumerate(self.profiles) if p.recipes), 0))
+        for p in self.profiles:
+            if p.problems:
+                QMessageBox.warning(self, "Read-only profile", p.name + "\n" + "\n".join(p.problems))
+
+    def sidebar(self):
+        w, box = panel()
+        w.setMinimumWidth(306)
+        box.addLayout(row(label("Profile", "heading"), None, button("New", self.new_profile)))
+        self.profile_list = combo([])
+        self.profile_list.activated.connect(self.switch)
+        box.addWidget(self.profile_list)
+        box.addLayout(row(button("Rename", self.rename), button("Delete", self.remove_profile, "danger"),
+                          button("Save", lambda: self.persist(deepcopy(self.profile))),
+                          button("Machines", self.machines)))
+        box.addSpacing(8)
+        self.count = label("")
+        box.addLayout(row(label("Recipes", "heading"), None, self.count))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Search recipes")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.filter)
+        box.addWidget(self.search)
+        self.fields = [QCheckBox(s) for s in ("Outputs", "Inputs", "Machine")]
+        for field in self.fields:
+            field.clicked.connect(self.filter)
+        box.addLayout(row(*self.fields))
+        self.mode = combo(["All recipes", "Multiple routes", "Preferred routes", "Base materials", "Missing recipes"])
+        self.mode.activated.connect(self.filter)
+        box.addWidget(self.mode)
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Output", "Routes"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.setUniformRowHeights(True)
+        self.tree.setIndentation(15)
+        self.tree.header().setStretchLastSection(False)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.tree.currentItemChanged.connect(self.select)
+        self.tree.itemClicked.connect(self.activate)
+        self.tree.itemActivated.connect(self.open_missing)
+        box.addWidget(self.tree, 1)
+        if self.logo:
+            mark = QLabel()
+            mark.setPixmap(QPixmap(self.logo).scaled(112, 112, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            box.addWidget(mark, 0, Qt.AlignCenter)
+        return w
+
+    def editor(self):
+        w, box = panel()
+        self.editor_title = label("Add recipe", "heading")
+        box.addLayout(row(self.editor_title, None, button("Clear", self.clear)))
+        self.out_unit = combo(core.UNIT_OPTIONS)
+        self.output = Suggest(self, self.out_unit)
+        self.quantity = number()
+        self.machine = Suggest(self)
+        grid = QGridLayout()
+        for i, (title, field) in enumerate([("Output item", self.output), ("Amount", self.quantity),
+                                           ("Unit", self.out_unit), ("Machine or process", self.machine)]):
+            grid.addWidget(label(title), 0, i)
+            grid.addWidget(field, 1, i)
+        grid.setColumnStretch(0, 2)
+        grid.setColumnStretch(3, 2)
+        box.addLayout(grid)
+        self.preferred = QCheckBox("Desired route")
+        self.base = QCheckBox("Treat output as base material")
+        box.addLayout(row(self.preferred, self.base, None))
+        self.input_title = label("Inputs", "sub")
+        box.addLayout(row(self.input_title, None, button("+ Add input", self.add_input)))
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setMinimumHeight(48)
+        container = QWidget()
+        self.lines = QVBoxLayout(container)
+        self.lines.setSizeConstraint(QLayout.SetMinAndMaxSize)
+        self.lines.setContentsMargins(0, 0, 2, 0)
+        self.lines.setAlignment(Qt.AlignTop)
+        self.scroll.setWidget(container)
+        box.addWidget(self.scroll, 1)
+        self.delete_button = button("Delete recipe", self.delete_recipe, "danger")
+        box.addLayout(row(None, self.delete_button, button("Save recipe", self.save_recipe, "primary")))
+        return w
+
+    def calculator(self):
+        w, box = panel()
+        self.estimate = label("", "sub")
+        self.estimate.setStyleSheet("color:" + GREEN)
+        box.addLayout(row(label("Calculate production", "heading"), None, self.estimate))
+        self.target_unit = combo(core.UNIT_OPTIONS)
+        self.target = Suggest(self, self.target_unit)
+        self.target.lineEdit().setPlaceholderText("Desired item")
+        self.amount = number()
+        self.go = button("Calculate", self.calculate, "primary")
+        box.addLayout(row(label("Desired item"), self.target, label("Amount"), self.amount,
+                          self.target_unit, self.go))
+        results = QSplitter()
+        box.addWidget(results, 1)
+        results.setHandleWidth(10)
+        results.setChildrenCollapsible(False)
+        tabs = QSplitter(Qt.Vertical)
+        tabs.setChildrenCollapsible(False)
+        results.addWidget(tabs)
+        self.tables = []
+        for title, headers in [
+            ("Raw requirements", ["Material", "Amount"]),
+            ("Crafting workload", ["Output", "Crafts", "Process"]),
+            ("Time estimate", ["Process", "Crafts", "Finish (ticks)", "Finish time"])]:
+            pane = QWidget()
+            layout = QVBoxLayout(pane)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.addWidget(label(title, "sub"))
+            view = table(headers)
+            layout.addWidget(view)
+            tabs.addWidget(pane)
+            self.tables.append(view)
+        self.tables[1].horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        right = QWidget()
+        layout = QVBoxLayout(right)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(label("Supply chain and choices", "sub"))
+        self.chain = QTextEdit()
+        self.chain.setReadOnly(True)
+        layout.addWidget(self.chain)
+        results.addWidget(right)
+        results.setSizes([520, 480])
+        return w
+
+    def switch(self, index):
+        self.profile = self.profiles[index]
+        self.profile_list.clear()
+        self.profile_list.addItems([p.name for p in self.profiles])
+        self.profile_list.setCurrentIndex(index)
+        self.mode.setCurrentIndex(0)
+        for field in self.fields:
+            field.setChecked(field is self.fields[0])
+        self.refresh()
+        self.search.clear()
+        self.clear()
+        self.target.setEditText("")
+        self.target_unit.setCurrentIndex(0)
+        self.amount.setText("1")
+        self.status.setText("Read-only profile" if self.profile.problems else "")
+
+    def refresh(self):
+        self.revision += 1
+        self.names, self.units, self.missing = core.material_catalog(self.profile)
+        self.filter()
+        self.clear_results()
+
+    def filter(self):
+        tree = self.tree
+        expanded = {tree.topLevelItem(i).text(0) for i in range(tree.topLevelItemCount())
+                    if tree.topLevelItem(i).isExpanded()}
+        tree.clear()
+        query = self.search.text().strip().casefold()
+        fields = {f.text() for f in self.fields if f.isChecked()}
+        if not fields:
+            self.fields[0].setChecked(True)
+            fields.add("Outputs")
+        mode = self.mode.currentText()
+        if mode == "Missing recipes":
+            for key, (name, unit) in sorted(self.missing.items()):
+                if query in name.casefold():
+                    node = QTreeWidgetItem(tree, [name, unit])
+                    node.setData(0, ROLE, key)
+                    node.setForeground(0, QColor(RED))
+                    node.setToolTip(0, "Double-click to create a recipe")
+        else:
+            groups = {}
+            for r in self.profile.recipes:
+                groups.setdefault(core.material_key(r.output, r.output_unit), []).append(r)
+            for key, group in sorted(groups.items()):
+                base = key in self.profile.base_materials
+                if mode == "Base materials" and not base or mode == "Multiple routes" and len(group) < 2:
+                    continue
+                preferred = self.profile.preferred_routes.get(group[0].output.lower())
+                matches = [r for r in group if core.matches_recipe(r, query, fields)
+                           and (mode != "Preferred routes" or r.id == preferred)]
+                if not matches:
+                    continue
+                name = matches[0].output
+                node = QTreeWidgetItem(tree, [name, str(len(matches))])
+                node.setToolTip(0, name)
+                if base:
+                    node.setForeground(0, QColor(GOLD))
+                for r in sorted(matches, key=lambda x: x.machine.lower()):
+                    child = QTreeWidgetItem(node, [r.machine or "Recipe", "x" + core.recipe_amount_text(r.output_amount, r.output_unit)])
+                    child.setData(0, ROLE, r.id)
+                    child.setToolTip(0, r.label())
+                    if preferred == r.id:
+                        child.setForeground(0, QColor(GREEN))
+                        child.setText(0, "* " + child.text(0))
+                node.setExpanded(bool(query) or name in expanded or mode == "Preferred routes")
+        self.count.setText(str(tree.topLevelItemCount()) + " shown")
+
+    def activate(self, node, column):
+        if node.parent() and node.data(0, ROLE) != self.edit_id:
+            self.select(node, None)
+
+    def select(self, node, previous):
+        if not node or self.mode.currentText() == "Missing recipes":
+            return
+        entry = node.child(0) if node.childCount() else node
+        recipe = next((r for r in self.profile.recipes if r.id == entry.data(0, ROLE)), None)
+        if recipe:
+            self.target.setEditText(recipe.output)
+            self.target_unit.setCurrentText(recipe.output_unit)
+            if node.parent():
+                self.clear(recipe)
+
+    def open_missing(self, node, column):
+        if self.mode.currentText() == "Missing recipes":
+            name, unit = self.missing[node.data(0, ROLE)]
+            self.clear()
+            self.output.setEditText(name)
+            self.out_unit.setCurrentText(unit)
+            self.quantity.setFocus()
+            self.quantity.selectAll()
+
+    def clear(self, recipe=None):
+        self.edit_id = recipe.id if recipe else None
+        self.editor_title.setText("Edit recipe" if recipe else "Add recipe")
+        self.delete_button.setEnabled(bool(recipe))
+        r = recipe or core.Recipe("", "", 1)
+        self.output.setEditText(r.output)
+        self.quantity.setText(core.amount_text(r.output_amount))
+        self.out_unit.setCurrentText(r.output_unit)
+        self.machine.setEditText(r.machine)
+        self.preferred.setChecked(bool(recipe and self.profile.preferred_routes.get(r.output.lower()) == r.id))
+        self.base.setChecked(core.material_key(r.output, r.output_unit) in self.profile.base_materials)
+        for line, *_ in self.inputs:
+            self.lines.removeWidget(line)
+            line.deleteLater()
+        self.inputs = []
+        for part in r.inputs or [{}]:
+            self.add_input(part)
+        QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(0))
+
+    def add_input(self, part=None):
+        data = part or {}
+        line = QWidget()
+        unit = combo(core.UNIT_OPTIONS)
+        unit.setCurrentText(data.get("unit", "item"))
+        item = Suggest(self, unit)
+        item.setEditText(data.get("item", ""))
+        item.lineEdit().setPlaceholderText("Ingredient")
+        amount = number(core.amount_text(data.get("amount", 1)))
+        keep = QCheckBox("Doesn't use")
+        keep.setChecked(not data.get("consumed", True))
+
+        def remove():
+            self.inputs = [entry for entry in self.inputs if entry[0] is not line]
+            self.lines.removeWidget(line)
+            line.deleteLater()
+            if not self.inputs:
+                self.add_input()
+            self.input_title.setText(f"Inputs ({len(self.inputs)})")
+
+        layout = row(item, amount, unit, keep, button("Remove", remove, "danger"))
+        layout.setContentsMargins(0, 0, 0, 0)
+        line.setLayout(layout)
+        self.lines.addWidget(line)
+        self.inputs.append((line, item, amount, unit, keep))
+        self.input_title.setText(f"Inputs ({len(self.inputs)})")
+        if part is None:
+            item.setFocus()
+            QTimer.singleShot(0, line, lambda: self.scroll.ensureWidgetVisible(line))
+
+    def persist(self, p, new=False):
+        try:
+            core.save_profile(p)
+        except core.SaveError as error:
+            QMessageBox.warning(self, "Profile not saved", str(error))
+            return False
+        if new:
+            self.profiles.append(p)
+            self.switch(len(self.profiles) - 1)
+        else:
+            index = self.profile_list.currentIndex()
+            self.profiles[index] = self.profile = p
+            self.profile_list.setItemText(index, p.name)
+            self.refresh()
+        self.status.setText("Profile saved")
+        return True
+
+    def new_profile(self):
+        name, ok = QInputDialog.getText(self, "New profile", "Profile name")
+        if ok and name.strip():
+            self.persist(core.Profile(core.make_id("profile"), name.strip()), new=True)
+
+    def rename(self):
+        name, ok = QInputDialog.getText(self, "Rename profile", "Profile name", text=self.profile.name)
+        if ok and name.strip():
+            p = deepcopy(self.profile)
+            p.name = name.strip()
+            self.persist(p)
+
+    def remove_profile(self):
+        if len(self.profiles) == 1:
+            QMessageBox.information(self, "Profile", "At least one profile is required.")
+            return
+        if QMessageBox.question(self, "Remove profile", "Hide this profile until restart? Files stay on disk.") == QMessageBox.Yes:
+            self.profiles.pop(self.profile_list.currentIndex())
+            self.switch(0)
+
+    def delete_recipe(self):
+        if not self.edit_id or QMessageBox.question(self, "Delete recipe", "Delete this recipe?") != QMessageBox.Yes:
+            return
+        p = deepcopy(self.profile)
+        p.recipes = [r for r in p.recipes if r.id != self.edit_id]
+        p.preferred_routes = {k: v for k, v in p.preferred_routes.items() if v != self.edit_id}
+        if self.persist(p):
+            self.clear()
+
+    def save_recipe(self):
+        try:
+            name = self.output.currentText().strip()
+            if not name:
+                raise ValueError("Output item is required.")
+            parts = [dict(item=item.currentText().strip(), amount=positive(amount),
+                          unit=unit.currentText(), consumed=not keep.isChecked())
+                     for _, item, amount, unit, keep in self.inputs if item.currentText().strip()]
+            r = core.Recipe(self.edit_id or core.make_id("recipe"), name, positive(self.quantity),
+                            self.out_unit.currentText(), self.machine.currentText().strip(), parts)
+        except ValueError as error:
+            QMessageBox.warning(self, "Recipe", str(error))
+            return
+        p = deepcopy(self.profile)
+        if self.edit_id:
+            p.recipes = [r if x.id == r.id else x for x in p.recipes]
+        else:
+            p.recipes.append(r)
+        p.preferred_routes = {k: v for k, v in p.preferred_routes.items() if v != r.id}
+        if self.preferred.isChecked():
+            p.preferred_routes[name.lower()] = r.id
+        base = set(p.base_materials)
+        key = core.material_key(name, r.output_unit)
+        if self.base.isChecked():
+            base.add(key)
+        else:
+            base.discard(key)
+        p.base_materials = sorted(base)
+        if self.persist(p):
+            self.clear(r if self.edit_id else None)
+
+    def machine_names(self):
+        names = {r.machine.lower(): r.machine for r in self.profile.recipes if r.machine}
+        names.update({m.lower(): m for m in self.profile.machines})
+        return sorted(names.values(), key=str.lower)
+
+    def machines(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Machines - " + self.profile.name)
+        dialog.resize(680, 460)
+        box = QVBoxLayout(dialog)
+        view = table(["Machine or process", "Recipes", "Slots", "Ticks / craft"])
+        box.addWidget(view)
+        name = QLineEdit()
+        slots, ticks = number(), number("")
+        box.addLayout(row(label("Machine"), name, label("Slots"), slots, label("Ticks / craft"), ticks))
+
+        def populate():
+            rows = []
+            for m in self.machine_names():
+                capacity, duration = core.machine_settings(self.profile.machines, m)
+                count = sum(r.machine.lower() == m.lower() for r in self.profile.recipes)
+                rows.append([m, count, capacity, core.amount_text(duration) if duration else ""])
+            fill(view, rows, {1, 2, 3})
+
+        def select(i, _):
+            for field, j in ((name, 0), (slots, 2), (ticks, 3)):
+                field.setText(view.item(i, j).text())
+
+        def save(remove=False):
+            machine = name.text().strip()
+            if not machine:
+                return
+            p = deepcopy(self.profile)
+            p.machines = {k: v for k, v in p.machines.items() if k.lower() != machine.lower()}
+            if not remove:
+                try:
+                    count = int(slots.text())
+                    if count < 1:
+                        raise ValueError
+                    duration = positive(ticks) if ticks.text().strip() else ""
+                except ValueError:
+                    QMessageBox.warning(dialog, "Machine", "Use positive whole slots and positive ticks or leave ticks empty.")
+                    return
+                p.machines[machine] = dict(simultaneousCrafts=count, ticksPerCraft=duration)
+            if self.persist(p):
+                populate()
+                if remove:
+                    slots.setText("1")
+                    ticks.clear()
+
+        view.cellClicked.connect(select)
+        populate()
+        box.addLayout(row(button("Clear settings", lambda: save(True), "danger"), None,
+                          button("Close", dialog.accept), button("Save machine", save, "primary")))
+        dialog.exec()
+
+    def clear_results(self):
+        for view in self.tables:
+            view.setRowCount(0)
+        self.chain.clear()
+        self.estimate.clear()
+
+    def request(self):
+        return (self.revision, self.target.currentText().strip(), self.amount.text(), self.target_unit.currentText())
+
+    def calculate(self):
+        if self.future:
+            self.cancel.set()
+            self.status.setText("Cancelling...")
+            return
+        self.pending = self.request()
+        _, target, _, unit = self.pending
+        try:
+            if not target:
+                raise ValueError("Choose a desired item.")
+            amount = core.to_base_amount(positive(self.amount), unit)
+        except ValueError as error:
+            QMessageBox.warning(self, "Calculate", str(error))
+            return
+        profile = self.profile
+        cancel = self.cancel = Event()
+        result = self.future = Future()
+
+        def work():
+            try:
+                result.set_result(core.build_best_plan(target, amount, core.group_recipes(profile.recipes),
+                                  unit=unit, preferred_routes=profile.preferred_routes,
+                                  base_materials=profile.base_materials, machines=profile.machines, cancel=cancel))
+            except Exception as error:
+                result.set_exception(error)
+
+        self.clear_results()
+        self.go.setText("Cancel")
+        self.status.setText("Optimising production...")
+        Thread(target=work, daemon=True).start()
+        self.timer.start(65)
+
+    def closeEvent(self, event):
+        if self.future:
+            self.cancel.set()
+        super().closeEvent(event)
+
+    def finish(self):
+        if not self.future.done():
+            return
+        self.timer.stop()
+        result, self.future = self.future, None
+        self.go.setText("Calculate")
+        if self.pending != self.request():
+            self.status.setText("Inputs changed. Calculate again.")
+            return
+        try:
+            plan = result.result()
+        except Exception as error:
+            self.status.setText("Calculation failed")
+            QMessageBox.warning(self, "Calculate", str(error))
+            return
+        if plan is None:
+            self.status.setText("Cancelled")
+            return
+        self.show_plan(plan)
+
+    def show_plan(self, plan):
+        raw, crafts, timing = self.tables
+        fmt = core.compact_amount_text
+        schedule = plan["schedule"]
+        def quantity(r):
+            return core.format_amount_with_unit(r["amount"], r["unit"])
+
+        def ordered(rows):
+            return sorted(rows, key=lambda r: r["item"].lower())
+
+        fill(raw, [(r["item"], quantity(r)) for r in ordered(plan["raw"].values())], {1})
+        made = ordered(plan["crafts"].values())
+        fill(crafts, [(r["item"], fmt(r["amount"]), r["machine"]) for r in made], {1})
+        times = [(r["process"], fmt(r["crafts"]), "?" if r["unknown"] else fmt(r["ticks"]),
+                  "Unknown" if r["unknown"] else core.format_ticks(r["ticks"])) for r in schedule["processes"]]
+        if times:
+            total = "Unknown" if schedule["unknown"] else core.format_ticks(schedule["total_ticks"])
+            self.estimate.setText("Completion: " + total)
+            times.append(("Total", fmt(sum(r["crafts"] for r in schedule["rows"])),
+                          "?" if schedule["unknown"] else fmt(schedule["total_ticks"]), total))
+        fill(timing, times, {1, 2, 3})
+        info = plan["optimisation"]
+        status = "Cancelled - best found" if info["cancelled"] else "Optimal"
+        if info["unknown_time"] and not info["cancelled"]:
+            status = "Optimal through craft count"
+        if info["missing"]:
+            status += " (incomplete recipes)"
+        self.status.setText(status)
+        cursor = self.chain.textCursor()
+
+        def write(text, colour="#e6e6e6", bold=False):
+            style = QTextCharFormat()
+            style.setForeground(QColor(colour))
+            if bold:
+                style.setFontWeight(QFont.Bold)
+            cursor.insertText(text, style)
+
+        write(f"Plans evaluated: {info['checked']}   Skipped: {info['pruned']}\n", "#b4b4b4")
+        if schedule["unknown"]:
+            write("Missing ticks/craft: " + ", ".join(schedule["unknown"]) + "\n", ORANGE)
+        for warning in plan["warnings"]:
+            write(warning + "\n", ORANGE)
+        if made:
+            write("\nCrafted processes\n", GREEN, True)
+            for r in made:
+                write(r["item"] + "  ")
+                write(f"{fmt(r['amount'])} craft(s) in {r['machine'] or 'Recipe'}\n", GREEN)
+        for kind, title, colour, suffix in [
+                ("missing", "No recipe", RED, "no recipe"), ("raw", "Base materials", GOLD, "raw input"),
+                ("reusable", "Reusable ingredients", CYAN, "not consumed"), ("surplus", "Surplus materials", BLUE, "surplus")]:
+            entries = {}
+            for r in plan["chain"]:
+                if r["type"] == kind:
+                    key = core.material_key(r["item"], r["unit"])
+                    entries.setdefault(key, {**r, "amount": 0})["amount"] += r["amount"]
+            if kind == "surplus":
+                entries = plan["surplus"]
+            if entries:
+                write("\n" + title + "\n", colour, True)
+                for r in ordered(entries.values()):
+                    write(f"{r['item']} x{quantity(r)}  ")
+                    write(suffix + "\n", colour)
+        if plan["choices"]:
+            write("\nRoute choices\n", GOLD, True)
+            for choice in plan["choices"]:
+                write(choice + "\n\n")
+        self.chain.moveCursor(QTextCursor.Start)
+
+
+def configure(app):
+    app.setStyle("Fusion")
+    palette = app.palette()
+    for role, colour in [(QPalette.Window, "#191919"), (QPalette.Base, "#111111"),
+                         (QPalette.Button, "#292929"), (QPalette.Text, "#f2f2f2"),
+                         (QPalette.ButtonText, "#f2f2f2"), (QPalette.WindowText, "#f2f2f2"),
+                         (QPalette.Highlight, "#61471f"), (QPalette.HighlightedText, "#ffffff"),
+                         (QPalette.ToolTipBase, "#191919"), (QPalette.ToolTipText, "#f2f2f2")]:
+        palette.setColor(role, QColor(colour))
+    app.setPalette(palette)
+    app.setStyleSheet(STYLE)
+
+
+def run():
+    app = QApplication(sys.argv)
+    configure(app)
+    window = CalculatorApp()
+    window.show()
+    return app.exec()

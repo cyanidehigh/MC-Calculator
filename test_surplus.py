@@ -1,5 +1,4 @@
 import unittest
-from types import SimpleNamespace
 
 import desktop_app as app
 
@@ -31,8 +30,7 @@ class SurplusTests(unittest.TestCase):
         self.assertEqual(plan["raw"]["ore::item"]["amount"], 4)
         self.assertEqual(plan["raw"]["mould::item"]["amount"], 1)
         self.assertFalse(plan["surplus"])
-        machine = SimpleNamespace(machine_setting=lambda _: (1, 10))
-        schedule = app.CalculatorApp.build_time_schedule(machine, plan)
+        schedule = app.schedule_plan(plan, lambda _: (1, 10))
         starts = {row["item"]: row["start"] for row in schedule["rows"]}
         self.assertEqual(starts["A"], 20)
         self.assertEqual(starts["Intermediate"], 10)

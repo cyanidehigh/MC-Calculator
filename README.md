@@ -1,4 +1,4 @@
-# MCCalculator
+# MCCalculator V0.6.0
 
 MCCalculator is a portable desktop production-chain calculator for modded Minecraft.
 
@@ -8,17 +8,25 @@ It is built for packs where recipes, machines, passive resource generation, alte
 
 - Windows
 - Python 3.10 or newer
-- No third-party Python packages
+- PySide6 Essentials (Qt for Python)
 
 ## Running The App
 
-Double-click:
+On each new computer, open a terminal in the project folder and install
+the UI dependency once:
+
+```text
+py -m pip install -r requirements.txt
+```
+
+Then double-click:
 
 ```text
 launch.bat
 ```
 
-The launcher tries `py` first, then `python`.
+The launcher checks for an interpreter with PySide6 installed. If you
+use `python` instead of `py`, use it for the install command as well.
 
 You can also run it manually:
 
@@ -40,6 +48,8 @@ profile/
 This means the whole folder can be moved to another drive or computer. Keep these together:
 
 - `desktop_app.py`
+- `qt_ui.py`
+- `requirements.txt`
 - `launch.bat`
 - `profile/`
 - `assets/` if you want the logo
