@@ -1,5 +1,7 @@
 # MCCalculator V0.6.1
 
+[Changelog and version history](CHANGELOG.md)
+
 MCCalculator is a portable desktop production-chain calculator for modded Minecraft.
 
 It is built for packs where recipes, machines, passive resource generation, alternate routes, and reusable crafting items can make spreadsheet planning painful. The app lets you enter recipes by hand, group them by modpack profile, and calculate what is needed to make a chosen amount of an item.

@@ -1,0 +1,78 @@
+# MCCalculator changelog
+
+Versions follow **Vrelease.major.minor**. The first number marks a release
+milestone, the second a major upgrade or significant fix, and the third a
+minor improvement or bug fix. When a number increases, those to its right
+reset to zero.
+
+Dates below are commit dates, not necessarily publication dates. Changes
+made without a version bump are grouped under the version in the code.
+
+## V0.6.1 | 2026-12-25
+
+### Fixed
+
+- Saving a recipe or returning focus to the recipe browser no longer changes
+  the desired production item to the first entry. Deliberately selecting a
+  recipe still updates the target.
+- Reopening the desired item dropdown scrolls to the selected material.
+
+## V0.6.0 | 2026-12-25
+
+### Changed
+
+- Replaced Tkinter with PySide6. The new interface uses a charcoal and gold
+  theme, resizable panels, alternating table rows and colour-coded results.
+- Added the version to the application header and made completion time
+  visible above the production results.
+- Updated the Windows launcher to look for Python with Qt installed.
+  **Upgrade note:** install PySide6 Essentials on each computer with
+  `py -m pip install -r requirements.txt`. Existing profile files still work.
+
+## V0.5.3
+
+### 2026-12-25 | Factory planning and profile protection
+
+- Combined demand across branches before rounding up to whole crafts.
+  Leftover items and fluids appear as surplus for the current plan only.
+- Added whole-chain optimisation with one route per material. The search
+  honours preferred routes, rejects cycles and favours complete chains.
+  It then minimises raw inputs, surplus, craft count and completion time,
+  in that order. Cancelled searches distinguish the best plan found from
+  a proven optimum.
+- Added continuous ingredient feeding. Suppliers can feed downstream
+  machines as soon as a batch finishes, assuming zero transfer delay.
+- Added autocomplete, recipe search by output, ingredient or machine, and
+  status filters. Double-clicking a missing recipe starts a new entry with
+  its name and unit filled in.
+- Added verified saves, local backups and interrupted-save recovery.
+  Protected against overwriting changed files and opening damaged profiles
+  for editing. Renaming a profile no longer leaves a duplicate behind.
+
+### 2026-06-08 | Machine timing
+
+- Gave each process dedicated crafting capacity so recipes using the same
+  machine type can run independently. Simultaneous slots now determine how
+  many crafts a process can run at once.
+- Changed time estimates from jobs grouped by machine to craft counts and
+  finish times for individual processes.
+
+### 2026-06-06 | First recorded desktop version
+
+The first application snapshot in Git already identified itself as V0.5.3.
+It included:
+
+- A standalone Python and Tkinter calculator with a Windows launcher,
+  user-defined modpack profiles and individual JSON recipe files.
+- A scrollable recipe editor, alternative and preferred routes, base
+  materials, reusable ingredients, and fluid quantities in B and mB.
+- Whole-batch calculations, raw requirements, crafting workloads, route
+  comparisons and dependency-based time estimates in Minecraft ticks.
+
+## Before Git | Undated
+
+MCCalculator began as an HTML, CSS and JavaScript prototype for planning
+modded Minecraft production chains. It moved to a standalone Python desktop
+application so profiles and recipes could travel with the project folder.
+The browser interface was retired before the first recorded desktop version.
+No earlier version numbers or exact dates are confirmed.
