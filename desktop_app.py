@@ -1,4 +1,7 @@
 import json
+import shutil
+import tempfile
+from copy import deepcopy
 import math
 import re
 import sys
@@ -186,6 +189,9 @@ class Profile:
     preferred_routes: dict = field(default_factory=dict)
     base_materials: list = field(default_factory=list)
     machines: dict = field(default_factory=dict)
+    directory: Path = None
+    snapshot: dict = field(default_factory=dict, repr=False)
+    problems: list = field(default_factory=list)
 
 
 def material_key(item, unit="item"):
@@ -216,38 +222,72 @@ def read_json_file(path):
     raise ValueError(f"Could not read JSON from {path}: {last_error}")
 
 
+def profile_files(directory):
+    return {p.name: p.read_bytes() for p in directory.iterdir() if p.suffix.lower() == ".json"}
+
+
 def load_profiles():
     PROFILE_ROOT.mkdir(exist_ok=True)
+    # A crash between the two directory moves leaves the original here.
+    recovery = PROFILE_ROOT.parent / "profile-backups" / "pending"
+    if recovery.exists():
+        for target in recovery.iterdir():
+            for original in target.iterdir():
+                if (PROFILE_ROOT / target.name).exists():
+                    original.rename(recovery.parent / (make_id("save") + "-" + original.name))
+                elif not (PROFILE_ROOT / original.name).exists():
+                    original.rename(PROFILE_ROOT / original.name)
     profiles = []
 
     for directory in sorted(PROFILE_ROOT.iterdir()):
         if not directory.is_dir():
             continue
 
-        profile = Profile(id=make_id("profile"), name=directory.name)
+        profile = Profile(id=make_id("profile"), name=directory.name, directory=directory)
+        try:
+            profile.snapshot = profile_files(directory)
+        except OSError as error:
+            profile.problems.append(str(error))
+        metadata = {}
         metadata_path = directory / "profile.json"
         if metadata_path.exists():
             try:
                 metadata = read_json_file(metadata_path)
+                if not isinstance(metadata, dict):
+                    raise ValueError("Invalid metadata")
+                for key, kind in (("machines", dict), ("preferredRoutes", dict), ("baseMaterials", list), ("name", str)):
+                    if key in metadata and not isinstance(metadata[key], kind):
+                        raise ValueError(f"Invalid {key}")
                 profile.id = metadata.get("id") or profile.id
                 profile.name = metadata.get("name") or profile.name
                 profile.preferred_routes = metadata.get("preferredRoutes") or {}
                 profile.base_materials = metadata.get("baseMaterials") or []
                 profile.machines = metadata.get("machines") or {}
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as error:
+                metadata = {}
+                profile.problems.append(f"profile.json: {error}")
 
         for path in sorted(directory.glob("*.json")):
             if path.name == "profile.json":
                 continue
             try:
-                recipe = Recipe.from_dict(read_json_file(path))
-            except (OSError, ValueError):
+                data = read_json_file(path)
+                recipe = Recipe.from_dict(data)
+                if len(recipe.inputs) != len(data.get("inputs", [])):
+                    raise ValueError("Invalid ingredients")
+            except (OSError, ValueError, TypeError, AttributeError) as error:
+                profile.problems.append(f"{path.name}: {error}")
                 continue
             if recipe.output and recipe.output_amount > 0:
                 profile.recipes.append(recipe)
+            else:
+                profile.problems.append(f"Invalid recipe: {path.name}")
 
-        if profile.recipes or metadata_path.exists():
+        if len({r.id for r in profile.recipes}) != len(profile.recipes):
+            profile.problems.append("Duplicate recipe IDs")
+        if metadata.get("recipeCount", len(profile.recipes)) != len(profile.recipes):
+            profile.problems.append("Recipe count differs from profile.json")
+        if profile.recipes or metadata_path.exists() or profile.problems:
             profiles.append(profile)
 
     if profiles:
@@ -256,13 +296,30 @@ def load_profiles():
     return [Profile(id=make_id("profile"), name="Default Modpack")]
 
 
-def save_profile(profile):
-    PROFILE_ROOT.mkdir(exist_ok=True)
-    directory = PROFILE_ROOT / safe_name(profile.name)
-    directory.mkdir(exist_ok=True)
+class SaveError(Exception):
+    pass
 
-    for path in directory.glob("*.json"):
-        path.unlink()
+
+def save_profile(profile):
+    try:
+        write_profile(profile)
+    except (OSError, ValueError, TypeError) as error:
+        raise SaveError(str(error)) from error
+
+
+def write_profile(profile):
+    PROFILE_ROOT.mkdir(exist_ok=True)
+    old = profile.directory
+    if profile.problems:
+        raise ValueError("Profile is read-only:\n" + "\n".join(profile.problems))
+    name = safe_name(profile.name)
+    if not profile.name.strip() or name.endswith((" ", ".")) or Path(name).is_reserved():
+        raise ValueError("Choose a valid profile name.")
+    directory = PROFILE_ROOT / name
+    if directory.exists() and directory != old:
+        raise ValueError(f"Profile folder already exists: {name}")
+    if old and profile_files(old) != profile.snapshot:
+        raise ValueError("Files changed outside the app. Restart before saving.")
 
     metadata = {
         "id": profile.id,
@@ -273,11 +330,55 @@ def save_profile(profile):
         "machines": profile.machines,
         "savedAt": datetime.now(timezone.utc).isoformat(),
     }
-    (directory / "profile.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-
+    files = {"profile.json": metadata}
+    ids = set()
+    names = set()
     for recipe in profile.recipes:
         file_name = f"{safe_name(recipe.output)}-{safe_name(recipe.id)}.json"
-        (directory / file_name).write_text(json.dumps(recipe.to_dict(), indent=2), encoding="utf-8")
+        if recipe.id in ids or file_name.casefold() in names:
+            raise ValueError(f"Duplicate recipe ID or filename: {recipe.output}")
+        ids.add(recipe.id)
+        names.add(file_name.casefold())
+        files[file_name] = recipe.to_dict()
+
+    backup = PROFILE_ROOT.parent / "profile-backups"
+    pending = backup / "pending" / name
+    pending.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=backup) as work:
+        stage = Path(work) / "new"
+        stage.mkdir()
+        if old:
+            for path in old.iterdir():
+                if path.name not in profile.snapshot:
+                    if path.is_dir():
+                        shutil.copytree(path, stage / path.name)
+                    else:
+                        shutil.copy2(path, stage / path.name)
+        for filename, data in files.items():
+            path = stage / filename
+            path.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
+            if read_json_file(path) != data:
+                raise ValueError(f"Failed to verify {filename}")
+        snapshot = profile_files(stage)
+        if old:
+            if profile_files(old) != profile.snapshot:
+                raise ValueError("Profile changed during save. Restart before saving.")
+            previous = pending / old.name
+            old.rename(previous)
+        try:
+            stage.rename(directory)
+        except OSError:
+            if old:
+                previous.rename(old)
+            raise
+        profile.directory = directory
+        profile.snapshot = snapshot
+        if old:
+            try:
+                previous.rename(backup / (make_id("save") + "-" + old.name))
+            except OSError:
+                # The new version is live. Startup will archive the pending copy.
+                pass
 
 
 def group_recipes(recipes):
@@ -457,6 +558,10 @@ class CalculatorApp(tk.Tk):
         self.minsize(980, 620)
 
         self.profiles = load_profiles()
+        self.saved_profiles = {id(p): deepcopy(p) for p in self.profiles}
+        for profile in self.profiles:
+            if profile.problems:
+                messagebox.showwarning("Read-only profile", profile.name + "\n" + "\n".join(profile.problems), parent=self)
         self.active_profile = next((profile for profile in self.profiles if profile.recipes), self.profiles[0])
         self.active_recipe_id = None
         self.input_rows = []
@@ -831,14 +936,30 @@ class CalculatorApp(tk.Tk):
                 self.target_unit_var.set(recipe.output_unit)
                 return
 
+    def report_callback_exception(self, exc, value, traceback):
+        if issubclass(exc, SaveError):
+            messagebox.showerror("Profile not saved", str(value), parent=self)
+            return
+        super().report_callback_exception(exc, value, traceback)
+
+    def persist(self):
+        profile = self.active_profile
+        try:
+            save_profile(profile)
+        except SaveError:
+            profile.__dict__.update(deepcopy(vars(self.saved_profiles[id(profile)])))
+            raise
+        self.saved_profiles[id(profile)] = deepcopy(profile)
+
     def new_profile(self):
         name = simpledialog.askstring("New profile", "Profile name?", parent=self)
         if not name:
             return
         profile = Profile(id=make_id("profile"), name=name.strip())
+        save_profile(profile)
+        self.saved_profiles[id(profile)] = deepcopy(profile)
         self.profiles.append(profile)
         self.active_profile = profile
-        save_profile(profile)
         self.refresh_all()
 
     def rename_profile(self):
@@ -846,7 +967,7 @@ class CalculatorApp(tk.Tk):
         if not name:
             return
         self.active_profile.name = name.strip()
-        save_profile(self.active_profile)
+        self.persist()
         self.refresh_all()
 
     def delete_profile(self):
@@ -869,7 +990,7 @@ class CalculatorApp(tk.Tk):
                 return
 
     def save_current_profile(self):
-        save_profile(self.active_profile)
+        self.persist()
         self.set_status(f"Saved {len(self.active_profile.recipes)} recipe file(s) to profile/{safe_name(self.active_profile.name)}")
 
     def machine_options(self):
@@ -992,7 +1113,7 @@ class CalculatorApp(tk.Tk):
                 "simultaneousCrafts": simultaneous,
                 "ticksPerCraft": ticks,
             }
-            save_profile(self.active_profile)
+            self.persist()
             populate()
             self.set_status(f"Saved machine settings for {machine}")
 
@@ -1003,7 +1124,7 @@ class CalculatorApp(tk.Tk):
             for existing in list(self.active_profile.machines):
                 if existing.lower() == machine.lower():
                     self.active_profile.machines.pop(existing, None)
-            save_profile(self.active_profile)
+            self.persist()
             simultaneous_var.set("1")
             ticks_var.set("")
             populate()
@@ -1100,7 +1221,7 @@ class CalculatorApp(tk.Tk):
             else:
                 base_set.add(key)
             self.active_profile.base_materials = sorted(base_set)
-            save_profile(self.active_profile)
+            self.persist()
             populate()
             self.set_status(f"Updated base material: {material_label(key)}")
 
@@ -1179,7 +1300,7 @@ class CalculatorApp(tk.Tk):
             if not recipe:
                 return
             self.active_profile.preferred_routes[output] = recipe.id
-            save_profile(self.active_profile)
+            self.persist()
             self.set_status(f"Desired route set for {output}: {recipe.machine or 'Recipe'}")
             window.destroy()
 
@@ -1188,7 +1309,7 @@ class CalculatorApp(tk.Tk):
             if not output:
                 return
             self.active_profile.preferred_routes.pop(output, None)
-            save_profile(self.active_profile)
+            self.persist()
             self.set_status(f"Cleared desired route for {output}")
             window.destroy()
 
@@ -1325,7 +1446,7 @@ class CalculatorApp(tk.Tk):
             self.active_profile.recipes.append(recipe)
 
         self.apply_recipe_profile_flags(recipe)
-        save_profile(self.active_profile)
+        self.persist()
         self.refresh_recipe_list()
         self.set_status(f"Saved {recipe.output}")
         if is_new_recipe:
@@ -1357,7 +1478,7 @@ class CalculatorApp(tk.Tk):
         if not self.active_recipe_id:
             return
         self.active_profile.recipes = [recipe for recipe in self.active_profile.recipes if recipe.id != self.active_recipe_id]
-        save_profile(self.active_profile)
+        self.persist()
         self.refresh_recipe_list()
         self.clear_recipe_form()
 

@@ -1,4 +1,5 @@
 /profile/
+/profile-backups/
 /__pycache__/
 *.py[cod]
 HANDOFF.md

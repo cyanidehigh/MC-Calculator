@@ -44,6 +44,22 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 - `profile/`
 - `assets/` if you want the logo
 
+## Profile Recovery
+
+Each save verifies a new copy before replacing the active folder. The previous
+version goes into `profile-backups/save-<UTC timestamp>-<profile name>/`.
+These local backups are ignored by Git and kept until you remove them.
+Keep a separate copy on another drive and periodically clear older versions.
+
+To restore, close the app, move the current profile folder somewhere safe,
+then copy the chosen backup folder into `profile/` under its original profile
+name. Reopen the app and check the recipes. Leave `pending/` alone: the app
+uses it to recover interrupted saves on startup.
+
+Use one running copy of the app at a time. If files change externally,
+restart before saving. If a profile opens read-only, check the reported
+files and recipe count against a backup before editing anything.
+
 ## Core Workflow
 
 1. Create or select a profile for your modpack.
