@@ -226,6 +226,35 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(w.machine.currentText(), "")
         self.assertEqual(view.rowCount(), 0)
 
+    def test_chance_editor_and_estimate(self):
+        w = self.w
+        self.assertTrue(w.guaranteed.isChecked())
+        self.assertFalse(w.chance.isEnabled())
+        w.output.setEditText("Drop")
+        w.quantity.setText("3")
+        w.chance_enabled.click()
+        self.assertTrue(w.chance.isEnabled())
+        with patch.object(ui.QMessageBox, "warning"):
+            for invalid in ("", "abc", "0", "-1", "101", "nan"):
+                w.chance.setText(invalid)
+                self.assertFalse(w.save_recipe())
+        w.chance.setText("25")
+        w.inputs[0][1].setEditText("Ore")
+        self.assertTrue(w.save_recipe())
+        self.assertTrue(w.guaranteed.isChecked())
+        r = core.load_profiles()[0].recipes[0]
+        self.assertEqual(r.chance, 25)
+        w.load_recipe(r)
+        plan = core.build_best_plan("Drop", 4, core.group_recipes([r]))
+        w.show_plan(plan)
+        self.assertIn("8 estimated attempts at 25%", w.chain.toPlainText())
+        self.assertEqual(plan["raw"]["ore::item"]["amount"], 8)
+        self.assertEqual(plan["surplus"]["drop::item"]["amount"], 2)
+        w.guaranteed.click()
+        self.assertNotEqual(w.recipe_state(), w.saved_form)
+        self.assertTrue(w.save_recipe())
+        self.assertNotIn("outputChance", core.load_profiles()[0].recipes[0].to_dict())
+
     def test_long_recipe(self):
         w = self.w
         for i in range(80):

@@ -10,7 +10,7 @@ from threading import Event, Thread
 from PySide6.QtCore import Qt, QTimer, QStringListModel, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCursor, QTextCharFormat, QPalette
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame,
+    QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame, QRadioButton,
     QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTextEdit, QTreeWidget, QTreeWidgetItem,
@@ -59,6 +59,9 @@ QTreeView::item { min-height:26px; }
 QTreeView::item:hover, QTableView::item:hover { background:#3a3020; }
 QTextEdit { font:10pt "Consolas"; padding:7px; }
 QCheckBox { spacing:5px; }
+QRadioButton::indicator { width:12px; height:12px; border:2px solid #777; border-radius:8px; background:#111; }
+QRadioButton::indicator:checked { border-color:#805e23; background:#e9a323; }
+QLineEdit:disabled { color:#888; background:#202020; }
 QCheckBox::indicator { width:15px; height:15px; }
 QCheckBox::indicator:unchecked { border:1px solid #777; border-radius:3px; background:#111; }
 QCheckBox::indicator:checked { background:#e9a323; border:3px solid #594320; border-radius:3px; width:11px; height:11px; }
@@ -373,7 +376,15 @@ class CalculatorApp(QMainWindow):
         box.addLayout(grid)
         self.preferred = QCheckBox("Desired route")
         self.base = QCheckBox("Treat output as base material")
-        box.addLayout(row(self.preferred, self.base, None))
+        self.guaranteed = QRadioButton("Guaranteed")
+        self.chance_enabled = QRadioButton("Chance")
+        self.chance_enabled.setToolTip("Chance of receiving the full output per attempt. Results are estimates.")
+        self.chance = number("")
+        self.chance.setFixedWidth(66)
+        self.chance.setEnabled(False)
+        self.chance_enabled.toggled.connect(self.chance.setEnabled)
+        box.addLayout(row(self.guaranteed, self.chance_enabled, self.chance, label("%"),
+                          None, self.preferred, self.base))
         self.input_title = label("Inputs", "sub")
         box.addLayout(row(self.input_title, None, button("+ Add input", self.add_input)))
         self.scroll = QScrollArea()
@@ -502,7 +513,10 @@ class CalculatorApp(QMainWindow):
                 if base:
                     node.setForeground(0, QColor(GOLD))
                 for r in sorted(matches, key=lambda x: x.machine.lower()):
-                    child = QTreeWidgetItem(node, [r.machine or "Recipe", "x" + core.recipe_amount_text(r.output_amount, r.output_unit)])
+                    amount = "x" + core.recipe_amount_text(r.output_amount, r.output_unit)
+                    if r.chance is not None:
+                        amount += f" ({exact(r.chance)}%)"
+                    child = QTreeWidgetItem(node, [r.machine or "Recipe", amount])
                     child.setData(0, ROLE, r.id)
                     child.setToolTip(0, r.label())
                     if preferred == r.id:
@@ -558,7 +572,8 @@ class CalculatorApp(QMainWindow):
         parts = tuple((item.currentText(), amount.text(), unit.currentText(), keep.isChecked())
                       for _, item, amount, unit, keep in self.inputs)
         return (self.output.currentText(), self.quantity.text(), self.out_unit.currentText(),
-                self.machine.currentText(), self.preferred.isChecked(), self.base.isChecked(), parts)
+                self.machine.currentText(), self.preferred.isChecked(), self.base.isChecked(), parts,
+                self.chance.text() if self.chance_enabled.isChecked() else None)
 
     def can_leave_recipe(self):
         if self.recipe_state() == self.saved_form:
@@ -581,6 +596,8 @@ class CalculatorApp(QMainWindow):
         r = recipe or core.Recipe("", "", 1)
         self.output.setEditText(r.output)
         self.quantity.setText(core.amount_text(r.output_amount))
+        self.chance.setText("" if r.chance is None else exact(r.chance))
+        (self.guaranteed if r.chance is None else self.chance_enabled).setChecked(True)
         self.out_unit.setCurrentText(r.output_unit)
         self.machine.setEditText(r.machine)
         self.preferred.setChecked(bool(recipe and self.profile.preferred_routes.get(r.output.lower()) == r.id))
@@ -694,8 +711,14 @@ class CalculatorApp(QMainWindow):
             parts = [dict(item=item.currentText().strip(), amount=positive(amount),
                           unit=unit.currentText(), consumed=not keep.isChecked())
                      for _, item, amount, unit, keep in self.inputs if item.currentText().strip()]
+            chance = None
+            if self.chance_enabled.isChecked():
+                try:
+                    chance = float(self.chance.text().strip().removesuffix("%"))
+                except ValueError:
+                    raise ValueError("Enter a percentage for the output chance.") from None
             r = core.Recipe(self.edit_id or core.make_id("recipe"), name, positive(self.quantity),
-                            self.out_unit.currentText(), self.machine.currentText().strip(), parts)
+                            self.out_unit.currentText(), self.machine.currentText().strip(), parts, chance)
         except ValueError as error:
             QMessageBox.warning(self, "Recipe", str(error))
             return False
@@ -1061,13 +1084,16 @@ class CalculatorApp(QMainWindow):
             timing.full_rows.append(("Total", str(sum(r["crafts"] for r in schedule["rows"])),
                                      "?" if schedule["unknown"] else exact(schedule["total_ticks"]), total))
         fill(timing, times, {1, 2, 3})
+        estimated = any(r["chance"] is not None and r["chance"] < 100 for r in made)
+        if estimated:
+            self.estimate.setText("Estimated " + self.estimate.text().lower())
         info = plan["optimisation"]
         status = "Cancelled - best found" if info["cancelled"] else "Optimal"
         if info["unknown_time"] and not info["cancelled"]:
             status = "Optimal through craft count"
         if info["missing"]:
             status += " (incomplete recipes)"
-        self.status.setText(status)
+        self.status.setText("Estimate | " + status if estimated else status)
         cursor = self.chain.textCursor()
         self.chain_entries = {}
 
@@ -1078,6 +1104,8 @@ class CalculatorApp(QMainWindow):
                 style.setFontWeight(QFont.Bold)
             cursor.insertText(text, style)
 
+        if estimated:
+            write("Estimate only: actual drops, materials and time may vary.\n", ORANGE, True)
         write(f"Plans evaluated: {info['checked']}   Skipped: {info['pruned']}\n", "#b4b4b4")
         if schedule["unknown"]:
             write("Missing ticks/craft: " + ", ".join(schedule["unknown"]) + "\n", ORANGE)
@@ -1088,7 +1116,10 @@ class CalculatorApp(QMainWindow):
             for r in made:
                 self.chain_entries[cursor.blockNumber()] = r
                 write(r["item"] + "  ")
-                write(f"{fmt(r['amount'])} craft(s) in {r['machine'] or 'Recipe'}\n", GREEN)
+                if r["chance"] is not None and r["chance"] < 100:
+                    write(f"{fmt(r['amount'])} estimated attempts at {exact(r['chance'])}% in {r['machine'] or 'Recipe'}\n", ORANGE)
+                else:
+                    write(f"{fmt(r['amount'])} craft(s) in {r['machine'] or 'Recipe'}\n", GREEN)
         for kind, title, colour, suffix in [
                 ("missing", "No recipe", RED, "no recipe"), ("raw", "Base materials", GOLD, "raw input"),
                 ("reusable", "Reusable ingredients", CYAN, "not consumed"), ("surplus", "Surplus materials", BLUE, "surplus")]:

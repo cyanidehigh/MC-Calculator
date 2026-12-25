@@ -40,6 +40,23 @@ def earliest_shared_finish(times, slots, batch, needs):
 
 
 class TimingTests(unittest.TestCase):
+    def test_intermediate_chance_shared_batches(self):
+        drop = recipe("Drop", part("Ore"), part("Tool", consumed=False), batch=3)
+        drop.chance = 25
+        result = schedule([drop, recipe("Target", part("Drop"))], [10, 1], 4)
+        self.assertEqual(result["total_ticks"], 81)
+        self.assertEqual(next(r["crafts"] for r in result["rows"] if r["item"] == "Drop"), 8)
+        drop.chance = 60
+        self.assertEqual(schedule([drop, recipe("Target", part("Drop"))], [10, 1], 4)["total_ticks"], 41)
+
+    def test_chance_route_cost(self):
+        drop = recipe("Drop", part("Ore"), route="rare")
+        drop.chance = 12.5
+        fixed = recipe("Drop", part("Ore", 5), route="fixed")
+        group = app.group_recipes([drop, fixed])
+        self.assertEqual(app.build_best_plan("Drop", 1, group)["cost"], 5)
+        self.assertEqual(app.build_best_plan("Drop", 1, group, preferred_routes={"drop": "rare"})["cost"], 8)
+
     def test_compressed_runs_match_event_scheduler(self):
         rng = random.Random(72)
         def expand(runs):

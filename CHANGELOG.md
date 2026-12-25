@@ -8,6 +8,12 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.8.0 | 2026-12-25
+
+- Added Guaranteed and Chance output modes with per-recipe percentages.
+  Chance-based plans estimate whole attempts, ingredients and time. Existing
+  recipes remain guaranteed until edited.
+
 ## V0.7.3 | 2026-12-25
 
 - Removed blank lines between entries in **Route choices**.

@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.7.3"
+APP_VERSION = "0.8.0"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -120,6 +120,11 @@ class Recipe:
     output_unit: str = "item"
     machine: str = ""
     inputs: list = field(default_factory=list)
+    chance: float | None = None
+
+    def __post_init__(self):
+        if self.chance is not None and not 0 < self.chance <= 100:
+            raise ValueError("Output chance must be greater than 0% and at most 100%.")
 
     @classmethod
     def from_dict(cls, data):
@@ -129,6 +134,7 @@ class Recipe:
             output_amount=float(data.get("outputAmount") or data.get("output_amount") or 1),
             output_unit=normalize_unit(data.get("outputUnit") or data.get("output_unit") or "item"),
             machine=str(data.get("machine") or "").strip(),
+            chance=float(data["outputChance"]) if "outputChance" in data else None,
             inputs=[
                 {
                     "item": str(item.get("item") or "").strip(),
@@ -147,6 +153,7 @@ class Recipe:
             "output": self.output,
             "outputAmount": self.output_amount,
             "outputUnit": self.output_unit,
+            **({"outputChance": self.chance} if self.chance is not None else {}),
             "machine": self.machine,
             "inputs": self.inputs,
         }
@@ -157,10 +164,16 @@ class Recipe:
             f"{recipe_amount_text(item['amount'], item.get('unit', 'item'))} {item['item']}{' (kept)' if item.get('consumed', True) is False else ''}"
             for item in self.inputs
         )
-        return f"{machine}: {self.output} x{recipe_amount_text(self.output_amount, self.output_unit)} from {inputs or 'nothing'}"
+        chance = f" ({self.chance:g}%)" if self.chance is not None else ""
+        return f"{machine}: {self.output} x{recipe_amount_text(self.output_amount, self.output_unit)}{chance} from {inputs or 'nothing'}"
 
     def output_base_amount(self):
         return to_base_amount(self.output_amount, self.output_unit)
+
+    def attempts(self, successes):
+        if self.chance is None or self.chance == 100:
+            return successes
+        return math.ceil(successes * 100 / Fraction(str(self.chance)))
 
 
 @dataclass
@@ -396,6 +409,7 @@ def add_raw(plan, item, amount, unit="item"):
 
 def add_craft(plan, recipe, crafts):
     existing = plan["crafts"].setdefault(recipe.id, {
+        "chance": recipe.chance,
         "recipe_id": recipe.id,
         "unit": recipe.output_unit,
         "item": recipe.output,
@@ -502,9 +516,10 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 plan["choices"].append(f"{source} route: {recipe.label()}")
                 plan["choice_ids"].append(recipe.id)
             batch = recipe.output_base_amount()
-            crafts = math.ceil(needed / batch)
+            successes = math.ceil(needed / batch)
+            crafts = recipe.attempts(successes)
             add_craft(plan, recipe, crafts)
-            produced = crafts * batch
+            produced = successes * batch
             plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
                                       crafts=crafts, machine=recipe.machine))
             if produced > needed:
@@ -524,7 +539,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 dependencies.add(child)
             tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
                               machine=recipe.machine or "Recipe", crafts=crafts,
-                              key=key, needed=needed, batch=batch, inputs=recipe.inputs,
+                              key=key, needed=needed, batch=batch, inputs=recipe.inputs, chance=recipe.chance,
                               depends_on=dependencies)
 
 
@@ -534,7 +549,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             for key in undecided:
                 # Direct leaf costs are additive even for shared raw inputs.
                 def leaf_cost(recipe):
-                    runs = math.ceil(demand[key] / recipe.output_base_amount())
+                    runs = recipe.attempts(math.ceil(demand[key] / recipe.output_base_amount()))
                     return sum(to_base_amount(p["amount"], p.get("unit"))
                                * (runs if p.get("consumed", True) else 1)
                                for p in recipe.inputs
@@ -625,7 +640,27 @@ def _integer_demands(incoming, needed, batch):
             int(needed * scale), int(batch * scale))
 
 
-def _latest_starts(requests, needed, batch, slots, duration, cancel):
+def _attempt_deadlines(requests, needed, batch, chance, cancel):
+    # Work back from cumulative demand so shared drops and fractional
+    # expected attempts are rounded only once across all consumers.
+    rate = Fraction(str(chance)) / 100
+    def attempts(quantity):
+        successes = (quantity + batch - 1) // batch
+        return (successes * rate.denominator + rate.numerator - 1) // rate.numerator
+
+    remaining = attempts(needed)
+    streams = (_requests(*request) for request in requests)
+    for index, (back, quantity) in enumerate(heapq.merge(*streams)):
+        if index % 1024 == 1023 and cancel is not None and cancel.is_set():
+            raise InterruptedError
+        needed -= quantity
+        earlier = attempts(needed)
+        if remaining > earlier:
+            yield back, remaining - earlier
+        remaining = earlier
+
+
+def _latest_starts(requests, needed, batch, slots, duration, cancel, deadlines=None):
     # Work on a negative timeline ending at tick zero. The latest deadline
     # gets the latest available slots; reserve enough batches for all earlier requests.
     busy = []
@@ -633,8 +668,9 @@ def _latest_starts(requests, needed, batch, slots, duration, cancel):
     remaining = (needed + batch - 1) // batch
     events = 0
     horizon = 0
-    streams = (_requests(*request) for request in requests)
-    for negative_due, quantity in heapq.merge(*streams):
+    if deadlines is None:
+        deadlines = heapq.merge(*(_requests(*request) for request in requests))
+    for negative_due, quantity in deadlines:
         events += 1
         if events % 1024 == 0 and cancel is not None and cancel.is_set():
             raise InterruptedError
@@ -765,7 +801,13 @@ def schedule_plan(plan, machine_setting, cancel=None):
             incoming, needed, batch = _integer_demands(incoming, task["needed"], task["batch"])
             consumer, used, kept = incoming[0]
             last, spacing, size, repeats = consumer[0]
-            if (len(incoming) == len(consumer) == 1 and not kept
+            if task.get("chance") is not None and task["chance"] < 100:
+                deadlines = _attempt_deadlines(incoming, needed, batch, task["chance"], cancel)
+                try:
+                    runs = _compress(_latest_starts(incoming, crafts, 1, slots, duration, cancel, deadlines))
+                except InterruptedError:
+                    return None
+            elif (len(incoming) == len(consumer) == 1 and not kept
                     and used * size == slots * batch):
                 # One wave feeds exactly one downstream wave.
                 runs = [(last - duration, max(duration, spacing), slots, repeats)]

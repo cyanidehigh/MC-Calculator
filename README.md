@@ -1,4 +1,4 @@
-# MCCalculator V0.7.3
+# MCCalculator V0.8.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -126,6 +126,17 @@ reusable. Results menus offer recipe lookup and copying. **Copy entire table**
 uses tab-separated columns and unabridged quantities. Fluid requirements are
 copied in mB. Supply-chain text can also be selected and copied as displayed.
 
+## Output Chance
+
+Choose **Guaranteed** (the default) or **Chance** and enter a percentage
+above 0 and up to 100. Enter the full amount received on a successful drop.
+For example, requesting 4 items from a 25% chance of 3 requires 2 successful
+drops. The calculator estimates 8 attempts and 2 leftover items.
+
+The planner rounds the average attempt count up to whole crafts and uses
+it for materials, route comparisons and timing. This assumes independent
+attempts at a fixed rate. Actual results may vary; this is not a guarantee.
+
 ## Recipes
 
 Each recipe has:
@@ -251,5 +262,5 @@ If a machine/process does not have ticks per craft set, the time estimate will s
 - Recipes are entered manually.
 - Automatic route choice is based on expanded raw/base quantity, not custom material value.
 - The optimiser does not mix recipes for a single material or model item rarity, EMC or energy.
-- Chance-based outputs should be entered as guaranteed recipes only, or handled manually.
+- Each recipe models a single output, not multiple simultaneous drops.
 - Time estimates are a planning aid and may not match every mod's internal automation behavior.
