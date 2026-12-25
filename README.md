@@ -100,6 +100,19 @@ Fluid conversion:
 1B = 1000mB
 ```
 
+## Shared Production And Surplus
+
+Each calculation starts from zero. The planner combines demand from all
+branches for each material before rounding up to whole batches. If two
+processes need 5 and 3 plates, a press making 4 per batch runs twice.
+Both processes wait for the shared press workload to finish. Fluids use
+the same rule after converting buckets to mB.
+
+**Surplus materials** lists leftover output, including any extra final
+items. Nothing carries over to the next calculation. Each material uses
+one route for its combined demand. Alternative routes are compared in
+isolation, not optimised across the entire factory.
+
 ## Reusable Inputs
 
 Some recipes use an item without consuming it, such as molds, casts, tools, or crafting catalysts.

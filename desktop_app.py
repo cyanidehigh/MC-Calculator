@@ -3,6 +3,8 @@ import shutil
 import tempfile
 from copy import deepcopy
 import math
+from fractions import Fraction
+from graphlib import TopologicalSorter
 import re
 import sys
 import heapq
@@ -94,7 +96,7 @@ def unit_kind(unit):
 
 
 def to_base_amount(amount, unit):
-    return float(amount) * unit_multiplier(unit)
+    return Fraction(str(amount)) * unit_multiplier(unit)
 
 
 def format_amount_with_unit(amount, unit):
@@ -391,6 +393,7 @@ def group_recipes(recipes):
 def empty_plan():
     return {
         "raw": {},
+        "surplus": {},
         "crafts": {},
         "tasks": [],
         "root_tasks": [],
@@ -420,134 +423,117 @@ def add_craft(plan, recipe, crafts):
     existing["amount"] += crafts
 
 
-def merge_plan(target, source):
-    for raw in source["raw"].values():
-        add_raw(target, raw["item"], raw["amount"], raw.get("unit", "item"))
-    for key, craft in source["crafts"].items():
-        existing = target["crafts"].setdefault(key, {**craft, "amount": 0})
-        existing["amount"] += craft["amount"]
-    target["tasks"].extend(source["tasks"])
-    target["warnings"].extend(source["warnings"])
-    target["choices"].extend(source["choices"])
-    target["chain"].extend(source["chain"])
-
-
-def total_raw_cost(raw):
-    return sum(row["amount"] for row in raw.values())
-
-
-def build_recipe_plan(recipe, amount, recipes_by_output, stack, depth, preferred_routes=None, base_materials=None, task_counter=None):
-    plan = empty_plan()
-    crafts = math.ceil(amount / recipe.output_base_amount())
-    produced_amount = crafts * recipe.output_base_amount()
-    task_counter = task_counter or [0]
-    task_counter[0] += 1
-    task_id = f"task-{task_counter[0]}"
-    dependencies = []
-    add_craft(plan, recipe, crafts)
-    plan["chain"].append({
-        "depth": depth,
-        "item": recipe.output,
-        "amount": produced_amount,
-        "unit": recipe.output_unit,
-        "type": "crafted",
-        "crafts": crafts,
-        "machine": recipe.machine,
-    })
-
-    for item in recipe.inputs:
-        consumed = item.get("consumed", True) is not False
-        input_unit = normalize_unit(item.get("unit", "item"))
-        input_base_amount = to_base_amount(item["amount"], input_unit)
-        needed_amount = input_base_amount * crafts if consumed else input_base_amount
-        if not consumed:
-            plan["chain"].append({
-                "depth": depth + 1,
-                "item": item["item"],
-                "amount": needed_amount,
-                "unit": input_unit,
-                "type": "reusable",
-            })
-        input_plan = build_best_plan(
-            item["item"],
-            needed_amount,
-            recipes_by_output,
-            [*stack, recipe.output.lower()],
-            depth + 1 if consumed else depth + 2,
-            input_unit,
-            preferred_routes,
-            base_materials,
-            task_counter,
-        )
-        dependencies.extend(input_plan["root_tasks"])
-        merge_plan(plan, input_plan)
-
-    plan["tasks"].append({
-        "id": task_id,
-        "recipe_id": recipe.id,
-        "item": recipe.output,
-        "machine": recipe.machine or "Recipe",
-        "crafts": crafts,
-        "depends_on": sorted(set(dependencies)),
-    })
-    plan["root_tasks"] = [task_id]
-    plan["cost"] = total_raw_cost(plan["raw"])
-    plan["recipe"] = recipe
-    return plan
-
-
-def build_best_plan(item, amount, recipes_by_output, stack=None, depth=0, unit="item", preferred_routes=None, base_materials=None, task_counter=None):
-    stack = stack or []
-    task_counter = task_counter or [0]
+def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_routes=None,
+                    base_materials=None, blocked=frozenset(), forced=None):
     preferred_routes = preferred_routes or {}
     base_materials = set(base_materials or [])
-    key = item.lower()
-    recipes = recipes_by_output.get(key, [])
+    plan = empty_plan()
+    root = material_key(item, unit)
+    demand = {root: Fraction(str(amount))}
+    materials = {}
+    options = {}
+    # Reverse the dependency order: all potential consumers must contribute
+    # demand before a supplier rounds it to whole production batches.
+    order = TopologicalSorter()
+    visiting = set()
+    cycles = set()
 
-    if material_key(item, unit) in base_materials:
-        plan = empty_plan()
-        add_raw(plan, item, amount, unit)
-        plan["chain"].append({"depth": depth, "item": item, "amount": amount, "unit": unit, "type": "raw"})
-        plan["cost"] = total_raw_cost(plan["raw"])
-        return plan
+    def visit(name, u):
+        key = material_key(name, u)
+        if key in materials:
+            return
+        materials[key] = (name, u)
+        order.add(key)
+        candidates = [r for r in recipes_by_output.get(name.lower(), [])
+                      if unit_kind(r.output_unit) == unit_kind(u)]
+        if key in base_materials or key in blocked:
+            candidates = []
+        elif key == root and forced:
+            candidates = [forced]
+        else:
+            preferred = preferred_routes.get(name.lower())
+            candidates = [r for r in candidates if r.id == preferred] or candidates
+        options[key] = candidates
+        visiting.add(key)
+        for recipe in candidates:
+            for part in recipe.inputs:
+                child_unit = normalize_unit(part.get("unit"))
+                child = material_key(part["item"], child_unit)
+                if child in visiting:
+                    cycles.add((recipe.id, child))
+                    continue
+                visit(part["item"], child_unit)
+                order.add(child, key)
+        visiting.remove(key)
 
-    if not recipes:
-        plan = empty_plan()
-        add_raw(plan, item, amount, unit)
-        plan["chain"].append({"depth": depth, "item": item, "amount": amount, "unit": unit, "type": "missing"})
-        plan["cost"] = total_raw_cost(plan["raw"])
-        return plan
+    visit(item, unit)
+    tasks = {}
+    for key in order.static_order():
+        if key not in demand:
+            continue
+        name, u = materials[key]
+        needed = demand[key]
+        candidates = options[key]
+        if not candidates:
+            add_raw(plan, name, needed, u)
+            kind = "raw" if key in base_materials else "missing"
+            plan["chain"].append(dict(item=name, amount=needed, unit=u, type=kind))
+            continue
 
-    if key in stack:
-        plan = empty_plan()
-        plan["warnings"].append(f"Circular recipe chain detected at {item}. Counted it as raw.")
-        add_raw(plan, item, amount, unit)
-        plan["chain"].append({"depth": depth, "item": item, "amount": amount, "unit": unit, "type": "cycle"})
-        plan["cost"] = total_raw_cost(plan["raw"])
-        return plan
+        recipe = candidates[0]
+        if len(candidates) > 1:
+            # Each trial gets a fresh demand ledger. Never spend another
+            # candidate's surplus or recurse back into a parent comparison.
+            costs = []
+            for candidate in candidates:
+                trial = build_best_plan(name, needed, recipes_by_output, u,
+                                        preferred_routes, base_materials,
+                                        blocked.union(tasks), candidate)
+                costs.append((trial["cost"], candidate))
+            costs.sort(key=lambda entry: entry[0])
+            recipe = costs[0][1]
+            compared = "; ".join(f"{r.label()} needs {compact_amount_text(cost)} raw"
+                                 for cost, r in costs)
+            plan["choices"].append(f"Picked cheapest {name} route: {recipe.label()}. Compared {compared}.")
+        elif preferred_routes.get(name.lower()) == recipe.id and len(recipes_by_output[name.lower()]) > 1:
+            plan["choices"].append(f"Using desired {name} route: {recipe.label()}.")
 
-    preferred_recipe_id = preferred_routes.get(key)
-    preferred_recipe = next((recipe for recipe in recipes if recipe.id == preferred_recipe_id), None)
-    if preferred_recipe:
-        best = build_recipe_plan(preferred_recipe, amount, recipes_by_output, stack, depth, preferred_routes, base_materials, task_counter)
-        if len(recipes) > 1:
-            best["choices"].insert(0, f"Using desired {item} route: {preferred_recipe.label()}.")
-        best.pop("recipe", None)
-        return best
+        batch = recipe.output_base_amount()
+        crafts = math.ceil(needed / batch)
+        add_craft(plan, recipe, crafts)
+        produced = crafts * batch
+        plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
+                                  crafts=crafts, machine=recipe.machine))
+        if produced > needed:
+            plan["surplus"][key] = dict(item=recipe.output, amount=produced - needed,
+                                        unit=recipe.output_unit)
+        dependencies = set()
+        for part in recipe.inputs:
+            part_unit = normalize_unit(part.get("unit"))
+            child = material_key(part["item"], part_unit)
+            quantity = to_base_amount(part["amount"], part_unit)
+            if part.get("consumed", True):
+                quantity *= crafts
+            else:
+                plan["chain"].append(dict(item=part["item"], amount=quantity,
+                                          unit=part_unit, type="reusable"))
+            if (recipe.id, child) in cycles:
+                add_raw(plan, part["item"], quantity, part_unit)
+                plan["warnings"].append(f"Circular recipe chain detected at {part['item']}. Counted it as raw.")
+                continue
+            demand[child] = demand.get(child, 0) + quantity
+            dependencies.add(child)
+        tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
+                          machine=recipe.machine or "Recipe", crafts=crafts,
+                          depends_on=dependencies)
 
-    candidates = [build_recipe_plan(recipe, amount, recipes_by_output, stack, depth, preferred_routes, base_materials, task_counter) for recipe in recipes]
-    candidates.sort(key=lambda plan: plan["cost"])
-    best = candidates[0]
-
-    if len(recipes) > 1:
-        compared = "; ".join(
-            f"{candidate['recipe'].label()} needs {compact_amount_text(candidate['cost'])} raw"
-            for candidate in candidates
-        )
-        best["choices"].insert(0, f"Picked cheapest {item} route: {best['recipe'].label()}. Compared {compared}.")
-
-    best.pop("recipe", None)
-    return best
+    for task in tasks.values():
+        task["depends_on"] = sorted(tasks[k]["id"] for k in task["depends_on"] if k in tasks)
+        plan["tasks"].append(task)
+    if root in tasks:
+        plan["root_tasks"] = [tasks[root]["id"]]
+    plan["cost"] = sum(row["amount"] for row in plan["raw"].values())
+    return plan
 
 
 class CalculatorApp(tk.Tk):
@@ -1655,6 +1641,13 @@ class CalculatorApp(tk.Tk):
         self.insert_supply_chain_summary(plan)
 
     def insert_supply_chain_summary(self, plan):
+        if plan["surplus"]:
+            self.chain_text.insert(tk.END, "Surplus materials\n")
+            for row in sorted(plan["surplus"].values(), key=lambda r: r["item"].lower()):
+                amount = format_amount_with_unit(row["amount"], row["unit"])
+                self.chain_text.insert(tk.END, f"{row['item']} x{amount}\n")
+            self.chain_text.insert(tk.END, "\n")
+
         if plan["crafts"]:
             self.chain_text.insert(tk.END, "Crafted processes\n")
             for craft in sorted(plan["crafts"].values(), key=lambda row: (row["machine"].lower(), row["item"].lower())):
