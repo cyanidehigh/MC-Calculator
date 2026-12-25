@@ -1,4 +1,4 @@
-# MCCalculator V0.7.0
+# MCCalculator V0.7.1
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -213,6 +213,12 @@ That item will then appear as a raw/base requirement instead of being recursivel
 ## Machine Settings And Time
 
 Machine/process settings are stored per profile from the **Machines** button.
+
+Select a row, change its name and click **Save machine** to rename it across
+the active profile. Use **New** to start a separate entry. **Delete machine**
+removes the machine and clears its assignments without deleting recipes.
+**Clear settings** removes the saved timing and capacity, so the name still
+appears if a recipe uses it.
 
 Each machine/process can have:
 

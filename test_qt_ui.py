@@ -190,6 +190,42 @@ class DesktopTests(unittest.TestCase):
         w.target.hidePopup()
         self.assertEqual(w.request()[1:], ("Water", "750", "mB"))
 
+    def test_machine_rename_and_delete(self):
+        w = self.w
+        for output in ("Plate", "Gear"):
+            w.output.setEditText(output)
+            w.machine.setEditText("Press")
+            w.save_recipe()
+        w.profile.machines = {"Press": {"ticksPerCraft": 25, "simultaneousCrafts": 2}}
+        w.load_recipe(w.profile.recipes[0])
+        w.quantity.setText("9")
+        with patch.object(ui.QDialog, "exec", autospec=True):
+            w.machines()
+        dialog = w.findChild(ui.QDialog)
+        buttons = {b.text(): b for b in dialog.findChildren(ui.QPushButton)}
+        view = dialog.findChild(ui.QTableWidget)
+        view.setCurrentCell(0, 0)
+        name = next(e for e in dialog.findChildren(ui.QLineEdit) if e.text() == "Press")
+        name.setText("Rolling Mill")
+        buttons["Save machine"].click()
+        saved = core.load_profiles()[0]
+        self.assertEqual(w.machine_names(), ["Rolling Mill"])
+        self.assertEqual(core.machine_settings(saved.machines, "Rolling Mill"), (2, 25))
+        self.assertEqual([r.machine for r in saved.recipes], ["Rolling Mill"] * 2)
+        self.assertEqual(w.machine.currentText(), "Rolling Mill")
+        self.assertEqual(w.quantity.text(), "9")
+        self.assertNotEqual(w.saved_form, w.recipe_state())
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.No):
+            buttons["Delete machine"].click()
+        self.assertEqual(w.machine_names(), ["Rolling Mill"])
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Yes):
+            buttons["Delete machine"].click()
+        saved = core.load_profiles()[0]
+        self.assertFalse(saved.machines)
+        self.assertEqual([r.machine for r in saved.recipes], ["", ""])
+        self.assertEqual(w.machine.currentText(), "")
+        self.assertEqual(view.rowCount(), 0)
+
     def test_long_recipe(self):
         w = self.w
         for i in range(80):

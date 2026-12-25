@@ -8,6 +8,13 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.7.1 | 2026-12-25
+
+- Renaming a selected machine now updates its assigned recipes in the active
+  profile instead of creating a second machine. Use **New** for a separate machine.
+- **Delete machine** removes the machine and clears its assignments without
+  deleting recipes. **Clear settings** resets timing and capacity only.
+
 ## V0.7.0 | 2026-12-25
 
 ### Added

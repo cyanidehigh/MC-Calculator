@@ -862,30 +862,64 @@ class CalculatorApp(QMainWindow):
         dialog.resize(680, 460)
         box = QVBoxLayout(dialog)
         view = table(["Machine or process", "Recipes", "Slots", "Ticks / craft"])
+        view.setSelectionMode(QAbstractItemView.SingleSelection)
         box.addWidget(view)
         name = QLineEdit()
         slots, ticks = number(), number("")
         box.addLayout(row(label("Machine"), name, label("Slots"), slots, label("Ticks / craft"), ticks))
 
-        def populate():
+        original = None
+
+        def new_machine():
+            nonlocal original
+            original = None
+            view.setCurrentCell(-1, -1)
+            view.clearSelection()
+            name.clear()
+            slots.setText("1")
+            ticks.clear()
+            delete.setEnabled(False)
+            reset.setEnabled(False)
+            name.setFocus()
+
+        def populate(selected=None):
             rows = []
             for m in self.machine_names():
                 capacity, duration = core.machine_settings(self.profile.machines, m)
                 count = sum(r.machine.lower() == m.lower() for r in self.profile.recipes)
-                rows.append([m, count, capacity, core.amount_text(duration) if duration else ""])
+                rows.append([m, count, capacity, exact(duration) if duration else ""])
+            new_machine()
             fill(view, rows, {1, 2, 3})
+            for index, values in enumerate(rows):
+                if values[0] == selected:
+                    view.setCurrentCell(index, 0)
+                    break
 
-        def select(i, _):
+        def select(i, *_):
+            nonlocal original
+            if i < 0:
+                return
+            original = view.item(i, 0).text()
+            delete.setEnabled(True)
+            reset.setEnabled(any(m.lower() == original.lower() for m in self.profile.machines))
             for field, j in ((name, 0), (slots, 2), (ticks, 3)):
                 field.setText(view.item(i, j).text())
 
-        def save(remove=False):
-            machine = name.text().strip()
+        def save(operation="save"):
+            old = original
+            machine = name.text().strip() if operation == "save" else old
             if not machine:
+                QMessageBox.warning(dialog, "Machine", "Enter a machine name.")
                 return
+            if (not old or old.lower() != machine.lower()) and any(
+                    m.lower() == machine.lower() for m in self.machine_names()):
+                QMessageBox.warning(dialog, "Machine", "That machine already exists. Select it to edit its settings.")
+                return
+
             p = deepcopy(self.profile)
-            p.machines = {k: v for k, v in p.machines.items() if k.lower() != machine.lower()}
-            if not remove:
+            if old:
+                p.machines = {k: v for k, v in p.machines.items() if k.lower() != old.lower()}
+            if operation == "save":
                 try:
                     count = int(slots.text())
                     if count < 1:
@@ -895,16 +929,34 @@ class CalculatorApp(QMainWindow):
                     QMessageBox.warning(dialog, "Machine", "Use positive whole slots and positive ticks or leave ticks empty.")
                     return
                 p.machines[machine] = dict(simultaneousCrafts=count, ticksPerCraft=duration)
-            if self.persist(p):
-                populate()
-                if remove:
-                    slots.setText("1")
-                    ticks.clear()
+            if operation == "delete":
+                count = sum(r.machine.lower() == old.lower() for r in p.recipes)
+                if QMessageBox.question(dialog, "Delete machine",
+                        f"Delete {old}? This clears its assignment from {count} saved recipe(s). "
+                        "The recipes will be kept.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+                machine = ""
+            changed = old and operation != "reset" and old != machine
+            if changed:
+                for recipe in p.recipes:
+                    if recipe.machine.lower() == old.lower():
+                        recipe.machine = machine
+            if not self.persist(p):
+                return
+            if changed:
+                # Update only the machine in the draft and its clean baseline.
+                if self.machine.currentText().strip().lower() == old.lower():
+                    self.machine.setEditText(machine)
+                if self.saved_form[3].strip().lower() == old.lower():
+                    self.saved_form = (*self.saved_form[:3], machine, *self.saved_form[4:])
+            populate(machine)
 
-        view.cellClicked.connect(select)
-        populate()
-        box.addLayout(row(button("Clear settings", lambda: save(True), "danger"), None,
+        view.currentCellChanged.connect(select)
+        delete = button("Delete machine", lambda: save("delete"), "danger")
+        reset = button("Clear settings", lambda: save("reset"))
+        box.addLayout(row(button("New", new_machine), delete, reset, None,
                           button("Close", dialog.accept), button("Save machine", save, "primary")))
+        populate()
         dialog.exec()
 
     def clear_results(self):
