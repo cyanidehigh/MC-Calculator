@@ -8,6 +8,10 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.7.3 | 2026-12-25
+
+- Removed blank lines between entries in **Route choices**.
+
 ## V0.7.2 | 2026-12-25
 
 - Reduced calculation time for large production chains. The optimiser now

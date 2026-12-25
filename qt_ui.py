@@ -1109,7 +1109,7 @@ class CalculatorApp(QMainWindow):
             write("\nRoute choices\n", GOLD, True)
             for choice, rid in zip(plan["choices"], plan["choice_ids"]):
                 self.chain_entries[cursor.blockNumber()] = plan["crafts"][rid]
-                write(choice + "\n\n")
+                write(choice + "\n")
         self.chain.moveCursor(QTextCursor.Start)
 
 

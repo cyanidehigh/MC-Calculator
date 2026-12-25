@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.7.2"
+APP_VERSION = "0.7.3"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
