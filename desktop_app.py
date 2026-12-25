@@ -532,6 +532,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 dependencies.add(child)
             tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
                               machine=recipe.machine or "Recipe", crafts=crafts,
+                              key=key, needed=needed, batch=batch, inputs=recipe.inputs,
                               depends_on=dependencies)
 
 
@@ -560,11 +561,17 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             plan["tasks"].append(task)
         if root in tasks:
             plan["root_tasks"] = [tasks[root]["id"]]
-        schedule = schedule_plan(plan, lambda machine: machine_settings(machines or {}, machine))
         candidate = (missing, plan["cost"],
                      sum(row["amount"] for row in plan["surplus"].values()),
-                     sum(task["crafts"] for task in tasks.values()),
-                     bool(schedule["unknown"]), schedule["total_ticks"] if not schedule["unknown"] else 0)
+                     sum(task["crafts"] for task in tasks.values()))
+        if score and candidate > score[:4]:
+            continue
+        schedule = schedule_plan(plan, lambda machine: machine_settings(machines or {}, machine), cancel)
+        if schedule is None:
+            stack.append(selected)
+            break
+        plan["schedule"] = schedule
+        candidate += (bool(schedule["unknown"]), schedule["total_ticks"] if not schedule["unknown"] else 0)
         if score is None or candidate[:4] < score[:4]:
             timing_incomplete = candidate[4]
         elif candidate[:4] == score[:4]:
@@ -590,103 +597,148 @@ def machine_settings(machines, machine):
     ticks = Fraction(str(ticks or 0))
     return max(1, simultaneous), max(0, ticks)
 
-def schedule_plan(plan, machine_setting):
-    task_lookup = {}
-    task_ids_by_recipe = {}
-    for task in plan.get("tasks", []):
-        recipe_id = task["recipe_id"]
-        if recipe_id not in task_lookup:
-            task_lookup[recipe_id] = {
-                "id": recipe_id,
-                "item": task["item"],
-                "machine": task["machine"] or "Recipe",
-                "crafts": 0,
-                "depends_on": set(),
-            }
-        task_lookup[recipe_id]["crafts"] += task["crafts"]
-        task_ids_by_recipe[task["id"]] = recipe_id
+def _requests(runs, consumed, kept):
+    if consumed:
+        for last, spacing, count, repeats in runs:
+            for index in range(repeats):
+                yield index * spacing - last, count * consumed
+    if kept:
+        last, spacing, _, repeats = runs[-1]
+        yield (repeats - 1) * spacing - last, kept
 
-    for task in plan.get("tasks", []):
-        recipe_id = task["recipe_id"]
-        for dependency in task.get("depends_on", []):
-            dependency_recipe = task_ids_by_recipe.get(dependency)
-            if dependency_recipe and dependency_recipe != recipe_id:
-                task_lookup[recipe_id]["depends_on"].add(dependency_recipe)
 
-    tasks = task_lookup
-    dependents = {task_id: [] for task_id in tasks}
-    remaining_dependencies = {task_id: len(task["depends_on"]) for task_id, task in tasks.items()}
-    dependency_finish = {task_id: 0 for task_id in tasks}
-    for task_id, task in tasks.items():
-        for dependency in sorted(task["depends_on"]):
-            if dependency in dependents:
-                dependents[dependency].append(task_id)
-    for task_id in dependents:
-        dependents[task_id].sort(key=lambda current: (tasks[current]["machine"].lower(), tasks[current]["item"].lower(), current))
+def _compress(events):
+    runs = []
+    for when, count in events:
+        if runs:
+            last, spacing, size, repeats = runs[-1]
+            if count == size and (repeats == 1 or last - when == spacing * repeats):
+                runs[-1] = (last, last - when if repeats == 1 else spacing,
+                            count, repeats + 1)
+                continue
+        runs.append((when, 0, count, 1))
+    return runs
 
+
+def _latest_starts(requests, needed, batch, slots, duration, cancel):
+    # Work on a negative timeline ending at tick zero. The latest deadline
+    # gets the latest available slots; reserve enough batches for all earlier requests.
+    busy = []
+    free = slots
+    remaining = math.ceil(needed / batch)
+    events = 0
+    horizon = 0
+    streams = (_requests(*request) for request in requests)
+    for negative_due, quantity in heapq.merge(*streams):
+        events += 1
+        if events % 1024 == 0 and cancel is not None and cancel.is_set():
+            raise InterruptedError
+        due = min(-negative_due, horizon)
+        needed -= quantity
+        earlier = math.ceil(needed / batch)
+        pending = remaining - earlier
+        remaining = earlier
+        while pending:
+            events += 1
+            if events % 1024 == 0 and cancel is not None and cancel.is_set():
+                raise InterruptedError
+            if not free:
+                due = min(due, -busy[0][0])
+            horizon = due
+            while busy and -busy[0][0] >= due:
+                free += heapq.heappop(busy)[1]
+            count = min(pending, free)
+            free -= count
+            pending -= count
+            start = due - duration
+            heapq.heappush(busy, (-start, count))
+            yield start, count
+
+
+def _source_window(incoming, needed, batch, slots, duration, cancel):
+    # No crafted inputs: only the endpoints matter. Each deadline imposes
+    # a bound for the entire cumulative demand due by that time.
+    first = finish = None
+    streams = (_requests(*request) for request in incoming)
+    for index, (back, quantity) in enumerate(heapq.merge(*streams)):
+        if index % 1024 == 1023 and cancel is not None and cancel.is_set():
+            return None
+        crafts = math.ceil(needed / batch)
+        bound = -back - ((crafts + slots - 1) // slots) * duration
+        first = bound if first is None else min(first, bound)
+        needed -= quantity
+        if finish is None and math.ceil(needed / batch) < crafts:
+            finish = -back
+    return first, finish
+
+
+def schedule_plan(plan, machine_setting, cancel=None):
+    # The planner emits consumers before suppliers. Each consumer's latest
+    # feasible starts are deadlines for its suppliers. With equal durations
+    # per process and dedicated slots, moving any start earlier can only
+    # tighten upstream constraints, so this gives the minimum makespan.
+    tasks = plan["tasks"]
+    settings = {t["id"]: machine_setting(t["machine"]) for t in tasks}
+    unknown = {t["machine"] for t in tasks if settings[t["id"]][1] <= 0}
+    requests = {}
     rows = []
-    process_rows = []
-    unknown = set()
+    for task in tasks:
+        slots, duration = settings[task["id"]]
+        crafts = task["crafts"]
+        groups = (crafts + slots - 1) // slots
+        incoming = requests.pop(task["key"], [])
+        runs = None
+        if not incoming or unknown:
+            runs = []
+            if crafts >= slots:
+                runs.append((-duration, duration, slots, crafts // slots))
+            if crafts % slots:
+                runs.append((-groups * duration, 0, crafts % slots, 1))
+        else:
+            consumer, used, kept = incoming[0]
+            last, spacing, size, repeats = consumer[0]
+            if (len(incoming) == len(consumer) == 1 and not kept
+                    and used * size == slots * task["batch"]):
+                # One wave feeds exactly one downstream wave.
+                runs = [(last - duration, max(duration, spacing), slots, repeats)]
+            elif not task["depends_on"]:
+                window = _source_window(incoming, task["needed"], task["batch"], slots, duration, cancel)
+                if window is None:
+                    return None
+                first, finish = window
+            else:
+                try:
+                    runs = _compress(_latest_starts(incoming, task["needed"], task["batch"],
+                                                    slots, duration, cancel))
+                except InterruptedError:
+                    return None
+        if runs:
+            last, spacing, _, repeats = runs[-1]
+            first = last - spacing * (repeats - 1)
+            finish = runs[0][0] + duration
+        rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts,
+                         start=first, finish=finish, duration=finish - first,
+                         unknown=bool(unknown)))
+        if unknown or not task["depends_on"]:
+            continue
+        amounts = {}
+        for part in task["inputs"]:
+            unit = part.get("unit", "item")
+            key = material_key(part["item"], unit)
+            pair = amounts.setdefault(key, [0, 0])
+            pair[0 if part.get("consumed", True) else 1] += to_base_amount(part["amount"], unit)
+        for key, (consumed, kept) in amounts.items():
+            requests.setdefault(key, []).append((runs, consumed, kept))
 
-    def ready_priority(task_id):
-        task = tasks[task_id]
-        machine = task["machine"] or "Recipe"
-        simultaneous, ticks_per_craft = machine_setting(machine)
-        duration = ((task["crafts"] + simultaneous - 1) // simultaneous) * ticks_per_craft
-        return (
-            dependency_finish[task_id],
-            machine.lower(),
-            -duration,
-            task["item"].lower(),
-            task_id,
-        )
-
-    ready = [ready_priority(task_id) for task_id, count in remaining_dependencies.items() if count == 0]
-    heapq.heapify(ready)
-
-    while ready:
-        earliest, _machine_key, _duration_key, _item_key, task_id = heapq.heappop(ready)
-        task = tasks[task_id]
-        machine = task["machine"] or "Recipe"
-        simultaneous, ticks_per_craft = machine_setting(machine)
-        duration = ((task["crafts"] + simultaneous - 1) // simultaneous) * ticks_per_craft
-        if ticks_per_craft <= 0:
-            unknown.add(machine)
-        start = earliest
-        finish = start + duration
-
-        rows.append({
-            "item": task["item"],
-            "machine": machine,
-            "crafts": task["crafts"],
-            "start": start,
-            "finish": finish,
-            "duration": duration,
-            "unknown": ticks_per_craft <= 0,
-        })
-        process_rows.append({
-            "process": f"{task['item']} ({machine})" if machine else task["item"],
-            "crafts": task["crafts"],
-            "ticks": finish,
-            "unknown": ticks_per_craft <= 0,
-        })
-
-        for dependent in dependents.get(task_id, []):
-            remaining_dependencies[dependent] -= 1
-            dependency_finish[dependent] = max(dependency_finish[dependent], finish)
-            if remaining_dependencies[dependent] == 0:
-                heapq.heappush(ready, ready_priority(dependent))
-
-    if len(rows) != len(tasks):
-        unknown.add("cycle or unresolved dependency")
-
-    total_ticks = max((row["finish"] for row in rows), default=0)
-    return {
-        "rows": rows,
-        "processes": sorted(process_rows, key=lambda row: (row["ticks"], row["process"].lower())),
-        "total_ticks": total_ticks,
-        "unknown": sorted(unknown),
-    }
+    total = -min((r["start"] for r in rows), default=0)
+    processes = []
+    for row in rows:
+        row["start"] += total
+        row["finish"] += total
+        processes.append(dict(process=f"{row['item']} ({row['machine']})", crafts=row["crafts"],
+                              ticks=row["finish"], unknown=row["unknown"]))
+    processes.sort(key=lambda p: (p["ticks"], p["process"].lower()))
+    return dict(rows=rows, processes=processes, total_ticks=total, unknown=sorted(unknown))
 
 
 def suggestions(values, text):
@@ -1167,8 +1219,8 @@ class CalculatorApp(tk.Tk):
         self.time_tree = ttk.Treeview(left, columns=("process", "crafts", "ticks", "time"), show="headings", height=4)
         self.time_tree.heading("process", text="Process")
         self.time_tree.heading("crafts", text="Crafts")
-        self.time_tree.heading("ticks", text="Ticks")
-        self.time_tree.heading("time", text="Time")
+        self.time_tree.heading("ticks", text="Finish (ticks)")
+        self.time_tree.heading("time", text="Finish time")
         self.time_tree.grid(row=5, column=0, sticky="nsew", pady=(6, 0))
 
         ttk.Label(right, text="Supply chain and choices", font=("Segoe UI", 11, "bold")).pack(anchor="w")
@@ -1914,7 +1966,7 @@ class CalculatorApp(tk.Tk):
         for craft in sorted(plan["crafts"].values(), key=lambda row: row["item"].lower()):
             self.craft_tree.insert("", tk.END, values=(craft["item"], compact_amount_text(craft["amount"]), craft["machine"]))
 
-        schedule = self.build_time_schedule(plan)
+        schedule = plan["schedule"]
         for process in schedule["processes"]:
             ticks_text = "set ticks/craft" if process["unknown"] else compact_amount_text(process["ticks"])
             time_text = "unknown" if process["unknown"] else format_ticks(process["ticks"])
@@ -1922,7 +1974,8 @@ class CalculatorApp(tk.Tk):
 
         if schedule["processes"]:
             total_text = "unknown" if schedule["unknown"] else format_ticks(schedule["total_ticks"])
-            self.time_tree.insert("", tk.END, values=("Total estimate", len(schedule["rows"]), compact_amount_text(schedule["total_ticks"]), total_text))
+            total_ticks = "unknown" if schedule["unknown"] else compact_amount_text(schedule["total_ticks"])
+            self.time_tree.insert("", tk.END, values=("Total estimate", sum(r["crafts"] for r in schedule["rows"]), total_ticks, total_text))
 
         info = plan["optimisation"]
         status = "Cancelled - best found, not proven" if info["cancelled"] else "Optimal"

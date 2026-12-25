@@ -35,8 +35,8 @@ class SurplusTests(unittest.TestCase):
         schedule = app.CalculatorApp.build_time_schedule(machine, plan)
         starts = {row["item"]: row["start"] for row in schedule["rows"]}
         self.assertEqual(starts["A"], 20)
-        self.assertEqual(starts["Intermediate"], 20)
-        self.assertEqual(schedule["total_ticks"], 50)
+        self.assertEqual(starts["Intermediate"], 10)
+        self.assertEqual(schedule["total_ticks"], 40)
         self.routes[0].inputs.reverse()
         self.assertEqual(self.plan()["raw"], plan["raw"])
 

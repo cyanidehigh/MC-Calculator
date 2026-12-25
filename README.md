@@ -122,7 +122,7 @@ Fluid conversion:
 Each calculation starts from zero. The planner combines demand from all
 branches for each material before rounding up to whole batches. If two
 processes need 5 and 3 plates, a press making 4 per batch runs twice.
-Both processes wait for the shared press workload to finish. Fluids use
+The process needing three plates can use the first batch immediately. Fluids use
 the same rule after converting buckets to mB.
 
 **Surplus materials** lists leftover output, including any extra final
@@ -192,7 +192,18 @@ Minecraft runs at:
 20 ticks = 1 second
 ```
 
-The time estimate uses the calculated craft workload, recipe dependencies, and machine settings. A craft can only begin once its required crafted inputs are ready and a slot is free on its machine/process.
+Each material has a dedicated process, even when two recipes share the same
+machine settings. Outputs enter a shared buffer on completion, with zero
+transfer delay. A process can start on that same tick if a slot is free and
+all ingredients are available. Base and missing inputs are available at tick
+zero. Reusable inputs are reserved once per process.
+
+The scheduler works backwards from the final output to find the latest
+feasible starts for each supplier. It reserves enough whole batches for every
+downstream deadline, then shifts the schedule to start at tick zero. This
+minimises total completion time under these assumptions. The Finish columns
+show when each process finishes in that schedule, not its running time.
+Actual network delays, shared machine capacity and delivery limits are excluded.
 
 If a machine/process does not have ticks per craft set, the time estimate will show that timing is unknown for that process.
 
