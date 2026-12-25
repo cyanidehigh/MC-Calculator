@@ -1,4 +1,4 @@
-# MCCalculator V0.6.0
+# MCCalculator V0.6.1
 
 MCCalculator is a portable desktop production-chain calculator for modded Minecraft.
 

@@ -59,6 +59,25 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("Water x1mB", w.chain.toPlainText())
         self.assertEqual(len(core.load_profiles()[0].recipes), 2)
 
+    def test_save_keeps_last_production_target(self):
+        w = self.w
+        w.output.setEditText("Water")
+        w.out_unit.setCurrentText("mB")
+        w.save_recipe()
+        w.tree.setFocus()
+        w.tree.setCurrentItem(w.tree.topLevelItem(0).child(0))
+        w.amount.setText("750")
+        w.clear()
+        w.output.setEditText("Copper")
+        w.save_recipe()
+        w.output.setFocus()
+        self.app.processEvents()
+        w.tree.setFocus()
+        self.app.processEvents()
+        self.assertEqual(w.request()[1:], ("Water", "750", "mB"))
+        w.tree.setCurrentItem(w.tree.topLevelItem(0))
+        self.assertEqual(w.target.currentText(), "Copper")
+
     def test_long_recipe(self):
         w = self.w
         for i in range(80):

@@ -284,7 +284,8 @@ class CalculatorApp(QMainWindow):
         self.tree.header().setStretchLastSection(False)
         self.tree.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.tree.currentItemChanged.connect(self.select)
+        # Focus can move to the first row after a refresh without selecting it.
+        self.tree.itemSelectionChanged.connect(self.select)
         self.tree.itemClicked.connect(self.activate)
         self.tree.itemActivated.connect(self.open_missing)
         box.addWidget(self.tree, 1)
@@ -443,11 +444,13 @@ class CalculatorApp(QMainWindow):
 
     def activate(self, node, column):
         if node.parent() and node.data(0, ROLE) != self.edit_id:
-            self.select(node, None)
+            self.select()
 
-    def select(self, node, previous):
-        if not node or self.mode.currentText() == "Missing recipes":
+    def select(self):
+        selected = self.tree.selectedItems()
+        if not selected or self.mode.currentText() == "Missing recipes":
             return
+        node = selected[0]
         entry = node.child(0) if node.childCount() else node
         recipe = next((r for r in self.profile.recipes if r.id == entry.data(0, ROLE)), None)
         if recipe:
