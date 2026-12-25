@@ -34,6 +34,93 @@ class DesktopTests(unittest.TestCase):
         self.app.processEvents()
         QTest.mouseClick(tree.viewport(), ui.Qt.LeftButton, pos=tree.visualItemRect(item).center())
 
+    def menu_actions(self, build, *args):
+        menu = ui.QMenu(self.w)
+        build(menu, *args)
+        return {a.text(): a for a in menu.actions() if not a.isSeparator()}
+
+    def test_missing_menu_and_base_reversal(self):
+        w = self.w
+        w.output.setEditText("Gear")
+        w.inputs[0][1].setEditText("Iron")
+        w.save_recipe()
+        w.target.setEditText("Unchanged")
+        for mode, command in [("Missing recipes", "Set as base material"), ("Base materials", "Base material")]:
+            w.mode.setCurrentText(mode)
+            w.filter()
+            node = w.tree.topLevelItem(0)
+            self.assertEqual(node.text(0), "Iron")
+            actions = self.menu_actions(w.recipe_menu, w.tree.visualItemRect(node).center())
+            actions[command].trigger()
+            self.assertEqual(w.tree.topLevelItemCount(), 0)
+        self.assertIn("iron::item", w.missing)
+        self.assertEqual(w.target.currentText(), "Unchanged")
+
+    def test_ingredient_actions(self):
+        w = self.w
+        line, item, *_ = w.inputs[0]
+        item.setEditText("Iron")
+        actions = self.menu_actions(w.input_menu, line, lambda: None, item.lineEdit())
+        actions["Insert ingredient above"].trigger()
+        self.assertIs(w.inputs[1][0], line)
+        actions = self.menu_actions(w.input_menu, line, lambda: None, item.lineEdit())
+        actions["Move up"].trigger()
+        actions["Doesn't use"].trigger()
+        self.assertTrue(w.inputs[0][-1].isChecked())
+        self.assertIs(w.lines.itemAt(0).widget(), line)
+        actions["Find recipes using this"].trigger()
+        self.assertEqual(w.search.text(), "Iron")
+        self.assertTrue(w.fields[1].isChecked())
+
+    def test_menu_target_and_unsaved_protection(self):
+        w = self.w
+        w.output.setEditText("Plate")
+        w.save_recipe()
+        w.output.setEditText("Draft")
+        w.target.setEditText("Other")
+        node = w.tree.topLevelItem(0)
+        opened = []
+        def dismiss():
+            popup = ui.QApplication.activePopupWidget()
+            if popup:
+                opened.extend(a.text() for a in popup.actions())
+                popup.close()
+        ui.QTimer.singleShot(30, dismiss)
+        w.tree.customContextMenuRequested.emit(w.tree.visualItemRect(node).center())
+        self.assertIn("Calculate this item", opened)
+        self.assertEqual(w.target.currentText(), "Other")
+        actions = self.menu_actions(w.recipe_menu, w.tree.visualItemRect(node).center())
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Cancel):
+            actions["Edit recipe"].trigger()
+        self.assertEqual(w.output.currentText(), "Draft")
+        self.assertEqual(w.target.currentText(), "Other")
+        actions["Desired route"].trigger()
+        self.assertEqual(w.profile.preferred_routes["plate"], w.profile.recipes[0].id)
+
+    def test_result_actions_use_full_values(self):
+        w = self.w
+        w.output.setEditText("Gear")
+        w.inputs[0][1].setEditText("Iron")
+        w.save_recipe()
+        plan = core.build_best_plan("Gear", 123456789, core.group_recipes(w.profile.recipes))
+        w.show_plan(plan)
+        self.app.processEvents()
+        with patch.object(ui.QApplication, "clipboard") as clipboard:
+            for view in w.tables:
+                pos = view.visualItemRect(view.item(0, 0)).center()
+                actions = self.menu_actions(lambda menu: w.result_menu(view, menu, pos))
+                actions["Copy quantity"].trigger()
+                clipboard.return_value.setText.assert_called_with("123456789")
+                actions["Copy entire table"].trigger()
+                self.assertIn("123456789", clipboard.return_value.setText.call_args.args[0])
+            actions["Edit recipe"].trigger()
+        self.assertEqual(w.edit_id, w.profile.recipes[0].id)
+        cursor = w.chain.document().find("Iron")
+        w.chain.setTextCursor(cursor)
+        actions = self.menu_actions(w.chain_menu, w.chain.cursorRect(cursor).center())
+        self.assertIn("Create missing recipe", actions)
+        self.assertIn("Copy selected text", actions)
+
     def test_edit_missing_and_calculate(self):
         w = self.w
         w.output.setEditText("Plate")

@@ -8,6 +8,16 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.7.0 | 2026-12-25
+
+### Added
+
+- Right-click menus for recipes, missing materials, ingredient rows,
+  production tables and the supply chain.
+- Reverse ingredient lookup, direct route and base-material controls, and
+  ingredient insertion and reordering.
+- Copy full quantities, item names and tab-separated production tables.
+
 ## V0.6.2 | 2026-12-25
 
 ### Added

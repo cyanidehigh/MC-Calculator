@@ -1,4 +1,4 @@
-# MCCalculator V0.6.2
+# MCCalculator V0.7.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -109,6 +109,22 @@ Before replacing an edited recipe, switching profiles or closing the app,
 choose **Save** to write the recipe to its original profile, **Discard** to
 continue without saving, or **Cancel** to keep editing. If validation or
 saving fails, the editor stays open. This is a prompt, not autosave.
+
+## Right-click Menus
+
+Right-click a recipe to edit it, calculate its output, change route or base
+settings, or find recipes that use it. For multiple routes, expand the group
+and right-click the individual route. Opening a menu does not change the
+production target.
+
+Right-click a missing material to create its recipe or mark it as a base
+material without a placeholder recipe. To undo this, choose **Base materials**
+in the browser and untick **Base material** from the material's menu.
+
+Ingredient menus let you insert, reorder and remove rows or mark an input as
+reusable. Results menus offer recipe lookup and copying. **Copy entire table**
+uses tab-separated columns and unabridged quantities. Fluid requirements are
+copied in mB. Supply-chain text can also be selected and copied as displayed.
 
 ## Recipes
 

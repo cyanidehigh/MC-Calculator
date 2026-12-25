@@ -1,6 +1,8 @@
 """PySide6 desktop interface. Profile storage and scheduling live in desktop_app."""
 import math
 import sys
+from decimal import Decimal, localcontext
+from fractions import Fraction
 from concurrent.futures import Future
 from copy import deepcopy
 from threading import Event, Thread
@@ -12,7 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTextEdit, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget, QAbstractItemView, QLayout,
+    QVBoxLayout, QWidget, QAbstractItemView, QLayout, QMenu,
 )
 
 import desktop_app as core
@@ -22,6 +24,11 @@ CYAN, BLUE, ORANGE = "#63cecf", "#83baff", "#ffac65"
 ROLE = Qt.ItemDataRole.UserRole
 
 STYLE = """
+QMenu { background:#222; border:1px solid #494949; padding:4px; }
+QMenu::item { padding:6px 20px 6px 26px; }
+QMenu::item:selected { background:#61471f; }
+QMenu::item:disabled { color:#888; }
+QMenu::separator { height:1px; background:#444; margin:4px; }
 QWidget { color:#f2f2f2; font:10pt "Segoe UI"; background:transparent; }
 QMainWindow, QDialog, QMessageBox, QInputDialog, QToolTip { background:#101010; }
 QFrame#panel { background:#191919; border:1px solid #343434; border-radius:6px; }
@@ -197,6 +204,42 @@ class RecipeTree(QTreeWidget):
             self.navigated.emit(current, 0)
 
 
+def exact(value):
+    value = Fraction(str(value))
+    if value.denominator == 1:
+        return str(value.numerator)
+    with localcontext() as context:
+        context.prec = len(str(abs(value.numerator))) + value.denominator.bit_length()
+        return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
+
+
+def context_menu(widget, build):
+    def show(pos):
+        # A menu action can replace the ingredient row that opened it.
+        menu = QMenu(widget.window())
+        build(menu, pos)
+        if not menu.isEmpty():
+            origin = widget.viewport() if isinstance(widget, (QAbstractItemView, QTextEdit)) else widget
+            menu.exec(origin.mapToGlobal(pos))
+        menu.deleteLater()
+
+    widget.setContextMenuPolicy(Qt.CustomContextMenu)
+    widget.customContextMenuRequested.connect(show)
+
+
+def action(menu, title, callback, checked=None):
+    entry = menu.addAction(title)
+    if checked is not None:
+        entry.setCheckable(True)
+        entry.setChecked(checked)
+    entry.triggered.connect(lambda: callback())
+    return entry
+
+
+def copy_action(menu, title, value):
+    action(menu, title, lambda: QApplication.clipboard().setText(value))
+
+
 def table(headers):
     w = QTableWidget(0, len(headers))
     w.setHorizontalHeaderLabels(headers)
@@ -304,6 +347,7 @@ class CalculatorApp(QMainWindow):
         self.tree.navigated.connect(self.activate)
         self.tree.itemActivated.connect(self.open_missing)
         self.tree.itemActivated.connect(self.activate)
+        context_menu(self.tree, self.recipe_menu)
         box.addWidget(self.tree, 1)
         if self.logo:
             mark = QLabel()
@@ -378,6 +422,7 @@ class CalculatorApp(QMainWindow):
             layout.addWidget(view)
             tabs.addWidget(pane)
             self.tables.append(view)
+            context_menu(view, lambda menu, pos, table=view: self.result_menu(table, menu, pos))
         self.tables[1].horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
         right = QWidget()
         layout = QVBoxLayout(right)
@@ -385,6 +430,7 @@ class CalculatorApp(QMainWindow):
         layout.addWidget(label("Supply chain and choices", "sub"))
         self.chain = QTextEdit()
         self.chain.setReadOnly(True)
+        context_menu(self.chain, self.chain_menu)
         layout.addWidget(self.chain)
         results.addWidget(right)
         results.setSizes([520, 480])
@@ -463,10 +509,19 @@ class CalculatorApp(QMainWindow):
                         child.setForeground(0, QColor(GREEN))
                         child.setText(0, "* " + child.text(0))
                 node.setExpanded(bool(query) or name in expanded or mode == "Preferred routes")
+            if mode == "Base materials":
+                for key in sorted(set(self.profile.base_materials) - groups.keys()):
+                    name, _, kind = key.rpartition("::")
+                    name = self.names.get(name, name)
+                    if query in name.casefold():
+                        unit = "mB" if kind == "fluid" else "item"
+                        node = QTreeWidgetItem(tree, [name, unit])
+                        node.setData(0, ROLE + 1, unit)
+                        node.setForeground(0, QColor(GOLD))
         self.count.setText(str(tree.topLevelItemCount()) + " shown")
 
     def activate(self, node, column):
-        if self.mode.currentText() == "Missing recipes":
+        if self.mode.currentText() == "Missing recipes" or node.data(0, ROLE + 1):
             return
         entry = node.child(0) if node.childCount() else node
         recipe = next((r for r in self.profile.recipes if r.id == entry.data(0, ROLE)), None)
@@ -483,9 +538,14 @@ class CalculatorApp(QMainWindow):
     def open_missing(self, node, column):
         if self.mode.currentText() == "Missing recipes":
             key = node.data(0, ROLE)
-            if not self.can_leave_recipe() or key not in self.missing:
-                return
-            name, unit = self.missing[key]
+            self.create_material(*self.missing[key])
+
+    def create_material(self, name, unit):
+        if not self.can_leave_recipe():
+            return
+        key = core.material_key(name, unit)
+        if key not in self.profile.base_materials and not any(
+                core.material_key(r.output, r.output_unit) == key for r in self.profile.recipes):
             self.load_recipe()
             self.output.setEditText(name)
             self.out_unit.setCurrentText(unit)
@@ -534,7 +594,7 @@ class CalculatorApp(QMainWindow):
         self.saved_form = self.recipe_state()
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(0))
 
-    def add_input(self, part=None):
+    def add_input(self, part=None, index=None):
         data = part or {}
         line = QWidget()
         unit = combo(core.UNIT_OPTIONS)
@@ -547,6 +607,9 @@ class CalculatorApp(QMainWindow):
         keep.setChecked(not data.get("consumed", True))
 
         def remove():
+            if item.currentText().strip() and QMessageBox.question(
+                    self, "Remove ingredient", f"Remove {item.currentText()}?") != QMessageBox.Yes:
+                return
             self.inputs = [entry for entry in self.inputs if entry[0] is not line]
             self.lines.removeWidget(line)
             line.deleteLater()
@@ -557,8 +620,11 @@ class CalculatorApp(QMainWindow):
         layout = row(item, amount, unit, keep, button("Remove", remove, "danger"))
         layout.setContentsMargins(0, 0, 0, 0)
         line.setLayout(layout)
-        self.lines.addWidget(line)
-        self.inputs.append((line, item, amount, unit, keep))
+        index = len(self.inputs) if index is None else index
+        self.lines.insertWidget(index, line)
+        self.inputs.insert(index, (line, item, amount, unit, keep))
+        for widget in (line, item, item.lineEdit(), amount, unit, keep, layout.itemAt(4).widget()):
+            context_menu(widget, lambda menu, pos, source=widget: self.input_menu(menu, line, remove, source))
         self.input_title.setText(f"Inputs ({len(self.inputs)})")
         if part is None:
             item.setFocus()
@@ -604,16 +670,17 @@ class CalculatorApp(QMainWindow):
                 self.profiles.pop(self.profile_index)
                 self.load_profile(0)
 
-    def delete_recipe(self):
+    def delete_recipe(self, recipe_id=None):
+        recipe_id = recipe_id or self.edit_id
         if self.recipe_state() != self.saved_form:
             QMessageBox.information(self, "Unsaved recipe", "Save or clear your changes before deleting this recipe.")
             return
-        if not self.edit_id or QMessageBox.question(self, "Delete recipe", "Delete this recipe?") != QMessageBox.Yes:
+        if not recipe_id or QMessageBox.question(self, "Delete recipe", "Delete this recipe?") != QMessageBox.Yes:
             return
         p = deepcopy(self.profile)
-        p.recipes = [r for r in p.recipes if r.id != self.edit_id]
-        p.preferred_routes = {k: v for k, v in p.preferred_routes.items() if v != self.edit_id}
-        if self.persist(p):
+        p.recipes = [r for r in p.recipes if r.id != recipe_id]
+        p.preferred_routes = {k: v for k, v in p.preferred_routes.items() if v != recipe_id}
+        if self.persist(p) and recipe_id == self.edit_id:
             self.load_recipe()
 
     def save_recipe(self):
@@ -651,6 +718,138 @@ class CalculatorApp(QMainWindow):
             return False
         self.load_recipe(r if self.edit_id else None)
         return True
+
+    def find_material(self, name, uses=False):
+        self.mode.setCurrentText("All recipes")
+        for field in self.fields:
+            field.setChecked(field.text() == ("Inputs" if uses else "Outputs"))
+        self.search.setText(name)
+        self.filter()
+        self.tree.scrollToTop()
+
+    def edit_route(self, recipe):
+        if self.edit_id != recipe.id and self.can_leave_recipe():
+            self.load_recipe(recipe)
+
+    def calculate_item(self, name, unit):
+        self.target.setEditText(name)
+        self.target_unit.setCurrentText(unit)
+        self.calculate()
+
+    def toggle_flag(self, name, unit, preferred=None):
+        key = core.material_key(name, unit)
+        editing = core.material_key(self.output.currentText().strip(), self.out_unit.currentText()) == key
+        if editing and self.recipe_state() != self.saved_form:
+            QMessageBox.information(self, "Unsaved recipe", "Save or clear this recipe before changing its settings.")
+            return
+        p = deepcopy(self.profile)
+        if preferred is None:
+            p.base_materials = sorted(set(p.base_materials) ^ {key})
+        elif p.preferred_routes.get(name.lower()) == preferred:
+            p.preferred_routes.pop(name.lower())
+        else:
+            p.preferred_routes[name.lower()] = preferred
+        if self.persist(p) and editing:
+            self.base.setChecked(key in p.base_materials)
+            self.preferred.setChecked(bool(self.edit_id and p.preferred_routes.get(name.lower()) == self.edit_id))
+            self.saved_form = self.recipe_state()
+
+    def material_actions(self, menu, name, unit, *, browser=False, recipe=None):
+        key = core.material_key(name, unit)
+        routes = [r for r in self.profile.recipes if core.material_key(r.output, r.output_unit) == key]
+        base = key in self.profile.base_materials
+        if recipe:
+            action(menu, "Edit recipe", lambda: self.edit_route(recipe))
+        if browser and routes and not self.future:
+            action(menu, "Calculate this item", lambda: self.calculate_item(name, unit))
+        if not browser and routes:
+            action(menu, "Find recipe", lambda: self.find_material(name))
+        if not routes and not base:
+            action(menu, "Create missing recipe", lambda: self.create_material(name, unit))
+        if browser and recipe:
+            menu.addSeparator()
+            action(menu, "Desired route", lambda: self.toggle_flag(name, unit, recipe.id),
+                   self.profile.preferred_routes.get(name.lower()) == recipe.id)
+        if browser or not routes or base:
+            action(menu, "Base material" if routes or base else "Set as base material",
+                   lambda: self.toggle_flag(name, unit), base if routes or base else None)
+        action(menu, "Find recipes using this", lambda: self.find_material(name, True))
+        menu.addSeparator()
+        copy_action(menu, "Copy item name", name)
+
+    def recipe_menu(self, menu, pos):
+        node = self.tree.itemAt(pos)
+        if node is None:
+            return
+        if self.mode.currentText() == "Missing recipes":
+            self.material_actions(menu, *self.missing[node.data(0, ROLE)], browser=True)
+            return
+        if node.data(0, ROLE + 1):
+            self.material_actions(menu, node.text(0), node.data(0, ROLE + 1), browser=True)
+            return
+        entry = node.child(0) if node.childCount() else node
+        route = next(r for r in self.profile.recipes if r.id == entry.data(0, ROLE))
+        individual = node.childCount() <= 1
+        self.material_actions(menu, route.output, route.output_unit, browser=True,
+                              recipe=route if individual else None)
+        if individual:
+            menu.addSeparator()
+            action(menu, "Delete recipe", lambda: self.delete_recipe(route.id))
+
+    def input_menu(self, menu, line, remove, source):
+        index = next(i for i, entry in enumerate(self.inputs) if entry[0] is line)
+        _, item, amount, unit, keep = self.inputs[index]
+        def move(offset):
+            dest = index + offset
+            self.inputs.insert(dest, self.inputs.pop(index))
+            self.lines.removeWidget(line)
+            self.lines.insertWidget(dest, line)
+            self.scroll.ensureWidgetVisible(line)
+
+        action(menu, "Insert ingredient above", lambda: self.add_input(index=index))
+        action(menu, "Insert ingredient below", lambda: self.add_input(index=index + 1))
+        if index:
+            action(menu, "Move up", lambda: move(-1))
+        if index + 1 < len(self.inputs):
+            action(menu, "Move down", lambda: move(1))
+        action(menu, "Doesn't use", keep.toggle, keep.isChecked())
+        name = item.currentText().strip()
+        if name:
+            menu.addSeparator()
+            self.material_actions(menu, name, unit.currentText())
+        if isinstance(source, QLineEdit):
+            menu.addSeparator()
+            if source.hasSelectedText():
+                action(menu, "Cut", source.cut)
+                action(menu, "Copy", source.copy)
+            action(menu, "Paste", source.paste)
+            action(menu, "Select all", source.selectAll)
+        menu.addSeparator()
+        action(menu, "Remove ingredient", remove)
+
+    def result_menu(self, table, menu, pos):
+        index = table.rowAt(pos.y())
+        if not table.rowCount():
+            return
+        if index >= 0:
+            r = table.materials[index]
+            if r:
+                recipe = next((x for x in self.profile.recipes if x.id == r.get("recipe_id")), None)
+                self.material_actions(menu, r["item"], r["unit"], recipe=recipe)
+            copy_action(menu, "Copy quantity", table.full_rows[index][1])
+        headers = [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())]
+        text = "\n".join("\t".join(row) for row in [headers, *table.full_rows])
+        copy_action(menu, "Copy entire table", text)
+
+    def chain_menu(self, menu, pos):
+        block = self.chain.cursorForPosition(pos).blockNumber()
+        r = self.chain_entries.get(block)
+        if r:
+            self.material_actions(menu, r["item"], r["unit"])
+        if self.chain.textCursor().hasSelection():
+            action(menu, "Copy selected text", self.chain.copy)
+        if not self.chain.document().isEmpty():
+            action(menu, "Select all", self.chain.selectAll)
 
     def machine_names(self):
         names = {r.machine.lower(): r.machine for r in self.profile.recipes if r.machine}
@@ -709,6 +908,7 @@ class CalculatorApp(QMainWindow):
         dialog.exec()
 
     def clear_results(self):
+        self.chain_entries = {}
         for view in self.tables:
             view.setRowCount(0)
         self.chain.clear()
@@ -787,16 +987,27 @@ class CalculatorApp(QMainWindow):
         def ordered(rows):
             return sorted(rows, key=lambda r: r["item"].lower())
 
-        fill(raw, [(r["item"], quantity(r)) for r in ordered(plan["raw"].values())], {1})
+        raw.materials = ordered(plan["raw"].values())
+        raw.full_rows = [(r["item"], exact(r["amount"]) + (" mB" if r["unit"] != "item" else ""))
+                         for r in raw.materials]
+        fill(raw, [(r["item"], quantity(r)) for r in raw.materials], {1})
         made = ordered(plan["crafts"].values())
+        crafts.materials = made
+        crafts.full_rows = [(r["item"], exact(r["amount"]), r["machine"]) for r in made]
         fill(crafts, [(r["item"], fmt(r["amount"]), r["machine"]) for r in made], {1})
         times = [(r["process"], fmt(r["crafts"]), "?" if r["unknown"] else fmt(r["ticks"]),
                   "Unknown" if r["unknown"] else core.format_ticks(r["ticks"])) for r in schedule["processes"]]
+        timing.materials = [plan["crafts"][r["recipe_id"]] for r in schedule["processes"]]
+        timing.full_rows = [(r["process"], exact(r["crafts"]), "?" if r["unknown"] else exact(r["ticks"]), row[3])
+                            for r, row in zip(schedule["processes"], times)]
         if times:
             total = "Unknown" if schedule["unknown"] else core.format_ticks(schedule["total_ticks"])
             self.estimate.setText("Completion: " + total)
             times.append(("Total", fmt(sum(r["crafts"] for r in schedule["rows"])),
                           "?" if schedule["unknown"] else fmt(schedule["total_ticks"]), total))
+            timing.materials.append(None)
+            timing.full_rows.append(("Total", str(sum(r["crafts"] for r in schedule["rows"])),
+                                     "?" if schedule["unknown"] else exact(schedule["total_ticks"]), total))
         fill(timing, times, {1, 2, 3})
         info = plan["optimisation"]
         status = "Cancelled - best found" if info["cancelled"] else "Optimal"
@@ -806,6 +1017,7 @@ class CalculatorApp(QMainWindow):
             status += " (incomplete recipes)"
         self.status.setText(status)
         cursor = self.chain.textCursor()
+        self.chain_entries = {}
 
         def write(text, colour="#e6e6e6", bold=False):
             style = QTextCharFormat()
@@ -822,6 +1034,7 @@ class CalculatorApp(QMainWindow):
         if made:
             write("\nCrafted processes\n", GREEN, True)
             for r in made:
+                self.chain_entries[cursor.blockNumber()] = r
                 write(r["item"] + "  ")
                 write(f"{fmt(r['amount'])} craft(s) in {r['machine'] or 'Recipe'}\n", GREEN)
         for kind, title, colour, suffix in [
@@ -837,11 +1050,13 @@ class CalculatorApp(QMainWindow):
             if entries:
                 write("\n" + title + "\n", colour, True)
                 for r in ordered(entries.values()):
+                    self.chain_entries[cursor.blockNumber()] = r
                     write(f"{r['item']} x{quantity(r)}  ")
                     write(suffix + "\n", colour)
         if plan["choices"]:
             write("\nRoute choices\n", GOLD, True)
-            for choice in plan["choices"]:
+            for choice, rid in zip(plan["choices"], plan["choice_ids"]):
+                self.chain_entries[cursor.blockNumber()] = plan["crafts"][rid]
                 write(choice + "\n\n")
         self.chain.moveCursor(QTextCursor.Start)
 

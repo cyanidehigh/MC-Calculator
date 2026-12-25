@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.6.2"
+APP_VERSION = "0.7.0"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -379,6 +379,7 @@ def empty_plan():
         "root_tasks": [],
         "warnings": [],
         "choices": [],
+        "choice_ids": [],
         "chain": [],
         "cost": 0,
     }
@@ -395,6 +396,8 @@ def add_raw(plan, item, amount, unit="item"):
 
 def add_craft(plan, recipe, crafts):
     existing = plan["crafts"].setdefault(recipe.id, {
+        "recipe_id": recipe.id,
+        "unit": recipe.output_unit,
         "item": recipe.output,
         "machine": recipe.machine,
         "recipe": recipe.label(),
@@ -487,6 +490,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             if key in alternatives:
                 source = "Desired" if len(options[key]) == 1 else "Selected"
                 plan["choices"].append(f"{source} route: {recipe.label()}")
+                plan["choice_ids"].append(recipe.id)
             batch = recipe.output_base_amount()
             crafts = math.ceil(needed / batch)
             add_craft(plan, recipe, crafts)
@@ -694,7 +698,7 @@ def schedule_plan(plan, machine_setting, cancel=None):
             last, spacing, _, repeats = runs[-1]
             first = last - spacing * (repeats - 1)
             finish = runs[0][0] + duration
-        rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts,
+        rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts, recipe_id=task["id"],
                          start=first, finish=finish, duration=finish - first,
                          unknown=bool(unknown)))
         if unknown or not task["depends_on"]:
@@ -713,7 +717,7 @@ def schedule_plan(plan, machine_setting, cancel=None):
     for row in rows:
         row["start"] += total
         row["finish"] += total
-        processes.append(dict(process=f"{row['item']} ({row['machine']})", crafts=row["crafts"],
+        processes.append(dict(process=f"{row['item']} ({row['machine']})", crafts=row["crafts"], recipe_id=row["recipe_id"],
                               ticks=row["finish"], unknown=row["unknown"]))
     processes.sort(key=lambda p: (p["ticks"], p["process"].lower()))
     return dict(rows=rows, processes=processes, total_ticks=total, unknown=sorted(unknown))
