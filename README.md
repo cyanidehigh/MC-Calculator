@@ -1,4 +1,4 @@
-# MCCalculator V0.6.1
+# MCCalculator V0.6.2
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -102,8 +102,13 @@ routes, preferred routes, base materials or missing recipes.
 
 **Missing recipes** lists referenced materials without a recipe or base
 designation. Search this list by material name. Double-click a row or press
-Enter to start a fresh recipe with its name and unit filled in. Save any
-current edits first. Saving the new recipe removes it from the missing list.
+Enter to start a fresh recipe with its name and unit filled in. Saving the
+new recipe removes it from the missing list.
+
+Before replacing an edited recipe, switching profiles or closing the app,
+choose **Save** to write the recipe to its original profile, **Discard** to
+continue without saving, or **Cancel** to keep editing. If validation or
+saving fails, the editor stays open. This is a prompt, not autosave.
 
 ## Recipes
 

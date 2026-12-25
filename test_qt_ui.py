@@ -24,7 +24,7 @@ class DesktopTests(unittest.TestCase):
         swap.start()
         self.addCleanup(swap.stop)
         self.w = ui.CalculatorApp()
-        self.addCleanup(self.w.close)
+        self.addCleanup(self.w.deleteLater)
         self.w.show()
         self.app.processEvents()
 
@@ -109,5 +109,58 @@ class DesktopTests(unittest.TestCase):
             w.add_input({"item": f"Ingredient {i}"})
         QTest.qWait(100)
         self.assertGreater(w.scroll.verticalScrollBar().maximum(), 0)
-        w.clear()
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Cancel):
+            w.clear()
+        self.assertEqual(len(w.inputs), 81)
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Discard):
+            w.clear()
         self.assertEqual(len(w.inputs), 1)
+
+    def test_switch_saves_to_original_profile(self):
+        w = self.w
+        w.persist(core.Profile("other", "Second"), new=True)
+        w.output.setEditText("Plate")
+        for choice in [ui.QMessageBox.Cancel, ui.QMessageBox.Save]:
+            w.profile_list.setCurrentIndex(0)
+            with patch.object(ui.QMessageBox, "question", return_value=choice):
+                w.profile_list.activated.emit(0)
+            if choice == ui.QMessageBox.Cancel:
+                self.assertEqual(w.profile_list.currentText(), "Second")
+                self.assertEqual(w.output.currentText(), "Plate")
+        self.assertEqual(w.profile_index, 0)
+        self.assertFalse(w.profile.recipes)
+        self.assertEqual(core.load_profiles()[0].recipes[0].output, "Plate")
+
+    def test_failed_save_blocks_close(self):
+        w = self.w
+        w.output.setEditText("Gear")
+        w.quantity.setText("-")
+        with (patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Save),
+              patch.object(ui.QMessageBox, "warning")):
+            self.assertFalse(w.close())
+            w.quantity.setText("2")
+            with patch.object(core, "save_profile", side_effect=core.SaveError("disk full")):
+                self.assertFalse(w.close())
+            self.assertEqual(w.output.currentText(), "Gear")
+            self.assertFalse(w.profile.recipes)
+            self.assertTrue(w.close())
+        self.assertEqual(core.load_profiles()[0].recipes[0].output_amount, 2)
+
+    def test_switch_recipe_after_saving_draft(self):
+        w = self.w
+        w.output.setEditText("Plate")
+        w.save_recipe()
+        w.output.setEditText("Gear")
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Save):
+            self.click_recipe(w.tree.topLevelItem(0).child(0))
+        self.assertEqual(w.output.currentText(), "Plate")
+        self.assertEqual(len(w.profile.recipes), 2)
+
+    def test_reverted_edits_do_not_prompt(self):
+        w = self.w
+        w.preferred.setChecked(True)
+        w.preferred.setChecked(False)
+        w.amount.setText("750")
+        with patch.object(ui.QMessageBox, "question") as ask:
+            self.assertTrue(w.close())
+            ask.assert_not_called()

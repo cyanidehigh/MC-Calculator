@@ -261,7 +261,7 @@ class CalculatorApp(QMainWindow):
         main.setSizes([370, 510])
         split.setSizes([340, 1100])
         split.setStretchFactor(1, 1)
-        self.switch(next((i for i, p in enumerate(self.profiles) if p.recipes), 0))
+        self.load_profile(next((i for i, p in enumerate(self.profiles) if p.recipes), 0))
         for p in self.profiles:
             if p.problems:
                 QMessageBox.warning(self, "Read-only profile", p.name + "\n" + "\n".join(p.problems))
@@ -391,6 +391,13 @@ class CalculatorApp(QMainWindow):
         return w
 
     def switch(self, index):
+        # Qt has already moved the combo. Save must still target the old profile.
+        self.profile_list.setCurrentIndex(self.profile_index)
+        if index != self.profile_index and self.can_leave_recipe():
+            self.load_profile(index)
+
+    def load_profile(self, index):
+        self.profile_index = index
         self.profile = self.profiles[index]
         self.profile_list.clear()
         self.profile_list.addItems([p.name for p in self.profiles])
@@ -400,7 +407,7 @@ class CalculatorApp(QMainWindow):
             field.setChecked(field is self.fields[0])
         self.refresh()
         self.search.clear()
-        self.clear()
+        self.load_recipe()
         self.target.setEditText("")
         self.target_unit.setCurrentIndex(0)
         self.amount.setText("1")
@@ -464,21 +471,50 @@ class CalculatorApp(QMainWindow):
         entry = node.child(0) if node.childCount() else node
         recipe = next((r for r in self.profile.recipes if r.id == entry.data(0, ROLE)), None)
         if recipe:
+            # Saving rebuilds the tree, so don't use the old node afterwards.
+            if node.parent() and self.edit_id != recipe.id:
+                if not self.can_leave_recipe():
+                    self.tree.setCurrentItem(None)
+                    return
+                self.load_recipe(recipe)
             self.target.setEditText(recipe.output)
             self.target_unit.setCurrentText(recipe.output_unit)
-            if node.parent() and self.edit_id != recipe.id:
-                self.clear(recipe)
 
     def open_missing(self, node, column):
         if self.mode.currentText() == "Missing recipes":
-            name, unit = self.missing[node.data(0, ROLE)]
-            self.clear()
+            key = node.data(0, ROLE)
+            if not self.can_leave_recipe() or key not in self.missing:
+                return
+            name, unit = self.missing[key]
+            self.load_recipe()
             self.output.setEditText(name)
             self.out_unit.setCurrentText(unit)
+            self.saved_form = self.recipe_state()
             self.quantity.setFocus()
             self.quantity.selectAll()
 
-    def clear(self, recipe=None):
+    def recipe_state(self):
+        # Compare raw text so incomplete numbers are protected too.
+        parts = tuple((item.currentText(), amount.text(), unit.currentText(), keep.isChecked())
+                      for _, item, amount, unit, keep in self.inputs)
+        return (self.output.currentText(), self.quantity.text(), self.out_unit.currentText(),
+                self.machine.currentText(), self.preferred.isChecked(), self.base.isChecked(), parts)
+
+    def can_leave_recipe(self):
+        if self.recipe_state() == self.saved_form:
+            return True
+        choice = QMessageBox.question(
+            self, "Unsaved recipe", "Save your recipe changes before continuing?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel)
+        if choice == QMessageBox.Save:
+            return self.save_recipe()
+        return choice == QMessageBox.Discard
+
+    def clear(self):
+        if self.can_leave_recipe():
+            self.load_recipe()
+
+    def load_recipe(self, recipe=None):
         self.edit_id = recipe.id if recipe else None
         self.editor_title.setText("Edit recipe" if recipe else "Add recipe")
         self.delete_button.setEnabled(bool(recipe))
@@ -495,6 +531,7 @@ class CalculatorApp(QMainWindow):
         self.inputs = []
         for part in r.inputs or [{}]:
             self.add_input(part)
+        self.saved_form = self.recipe_state()
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(0))
 
     def add_input(self, part=None):
@@ -528,6 +565,8 @@ class CalculatorApp(QMainWindow):
             QTimer.singleShot(0, line, lambda: self.scroll.ensureWidgetVisible(line))
 
     def persist(self, p, new=False):
+        if new and not self.can_leave_recipe():
+            return False
         try:
             core.save_profile(p)
         except core.SaveError as error:
@@ -535,9 +574,9 @@ class CalculatorApp(QMainWindow):
             return False
         if new:
             self.profiles.append(p)
-            self.switch(len(self.profiles) - 1)
+            self.load_profile(len(self.profiles) - 1)
         else:
-            index = self.profile_list.currentIndex()
+            index = self.profile_index
             self.profiles[index] = self.profile = p
             self.profile_list.setItemText(index, p.name)
             self.refresh()
@@ -561,23 +600,30 @@ class CalculatorApp(QMainWindow):
             QMessageBox.information(self, "Profile", "At least one profile is required.")
             return
         if QMessageBox.question(self, "Remove profile", "Hide this profile until restart? Files stay on disk.") == QMessageBox.Yes:
-            self.profiles.pop(self.profile_list.currentIndex())
-            self.switch(0)
+            if self.can_leave_recipe():
+                self.profiles.pop(self.profile_index)
+                self.load_profile(0)
 
     def delete_recipe(self):
+        if self.recipe_state() != self.saved_form:
+            QMessageBox.information(self, "Unsaved recipe", "Save or clear your changes before deleting this recipe.")
+            return
         if not self.edit_id or QMessageBox.question(self, "Delete recipe", "Delete this recipe?") != QMessageBox.Yes:
             return
         p = deepcopy(self.profile)
         p.recipes = [r for r in p.recipes if r.id != self.edit_id]
         p.preferred_routes = {k: v for k, v in p.preferred_routes.items() if v != self.edit_id}
         if self.persist(p):
-            self.clear()
+            self.load_recipe()
 
     def save_recipe(self):
         try:
             name = self.output.currentText().strip()
             if not name:
                 raise ValueError("Output item is required.")
+            for _, item, amount, unit, keep in self.inputs:
+                if not item.currentText().strip() and (amount.text() != "1" or unit.currentText() != "item" or keep.isChecked()):
+                    raise ValueError("Name the unfinished ingredient or remove its row.")
             parts = [dict(item=item.currentText().strip(), amount=positive(amount),
                           unit=unit.currentText(), consumed=not keep.isChecked())
                      for _, item, amount, unit, keep in self.inputs if item.currentText().strip()]
@@ -585,7 +631,7 @@ class CalculatorApp(QMainWindow):
                             self.out_unit.currentText(), self.machine.currentText().strip(), parts)
         except ValueError as error:
             QMessageBox.warning(self, "Recipe", str(error))
-            return
+            return False
         p = deepcopy(self.profile)
         if self.edit_id:
             p.recipes = [r if x.id == r.id else x for x in p.recipes]
@@ -601,8 +647,10 @@ class CalculatorApp(QMainWindow):
         else:
             base.discard(key)
         p.base_materials = sorted(base)
-        if self.persist(p):
-            self.clear(r if self.edit_id else None)
+        if not self.persist(p):
+            return False
+        self.load_recipe(r if self.edit_id else None)
+        return True
 
     def machine_names(self):
         names = {r.machine.lower(): r.machine for r in self.profile.recipes if r.machine}
@@ -702,6 +750,9 @@ class CalculatorApp(QMainWindow):
         self.timer.start(65)
 
     def closeEvent(self, event):
+        if not self.can_leave_recipe():
+            event.ignore()
+            return
         if self.future:
             self.cancel.set()
         super().closeEvent(event)

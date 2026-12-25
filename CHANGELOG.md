@@ -8,6 +8,14 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.6.2 | 2026-12-25
+
+### Added
+
+- The recipe editor offers Save, Discard or Cancel before replacing unsaved
+  edits, switching profiles or closing the app. Failed saves keep the draft
+  open in its original profile.
+
 ## V0.6.1 | 2026-12-25
 
 ### Fixed
