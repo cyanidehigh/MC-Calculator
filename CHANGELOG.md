@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.8.1 | 2026-12-25
+
+- Reduced calculation time for large production chains by reusing recipe inputs
+  and grouping repeated machine cycles while preserving staggered start times.
+
 ## V0.8.0 | 2026-12-25
 
 - Added Guaranteed and Chance output modes with per-recipe percentages.

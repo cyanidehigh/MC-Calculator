@@ -40,6 +40,30 @@ def earliest_shared_finish(times, slots, batch, needs):
 
 
 class TimingTests(unittest.TestCase):
+    def test_large_source_windows_match_individual_events(self):
+        staggered = app._Parallel([(-2 - i, 20, 1, 1701) for i in range(17)])
+        for incoming in [([([(-3, 1, 1, 12001)], 4, 0)]),
+                         [(staggered, 1, 0), ([(-2, 1, 1, 2432)], 1, 0)]]:
+            needed = sum(size * n * u for runs, u, _ in incoming for _, _, size, n in runs)
+            for batch, slots in [(20, 1), (8, 1), (3, 17)]:
+                args = incoming, needed, batch, slots, 5, None
+                events = list(app._latest_starts(*args))
+                self.assertEqual(app._source_window(*args), (events[-1][0], events[0][0] + 5))
+
+    def test_compressed_lanes_match_individual_events(self):
+        from collections import Counter
+        for method, slots, volume, n in [(app._saturated, 17, 4, 12001),
+                                          (app._continuous_runs, 17, 25000, 3),
+                                          (app._busy_tail, 1, 2, 12001)]:
+            args = [([(-2, 1, 1, n)], volume, 0)], n * volume, 1, slots, 20
+            runs = method(*args) if method is app._saturated else method(*args, None)
+            expected, actual = Counter(), Counter()
+            for t, count in app._latest_starts(*args, None):
+                expected[t] += count
+            for back, count in app._requests(runs, 1, 0):
+                actual[-back] += count
+            self.assertEqual(expected, actual)
+
     def test_intermediate_chance_shared_batches(self):
         drop = recipe("Drop", part("Ore"), part("Tool", consumed=False), batch=3)
         drop.chance = 25

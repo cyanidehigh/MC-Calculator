@@ -1,4 +1,4 @@
-# MCCalculator V0.8.0
+# MCCalculator V0.8.1
 
 [Changelog and version history](CHANGELOG.md)
 
