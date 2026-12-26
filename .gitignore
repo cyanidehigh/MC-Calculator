@@ -1,6 +1,7 @@
 /.idea/
 /.vs/
 /profile/
+/calculation-cache/
 /profile-backups/
 /__pycache__/
 *.py[cod]

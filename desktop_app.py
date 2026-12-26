@@ -1,4 +1,5 @@
 import json
+from plan_cache import PlanCache, digest
 import shutil
 import tempfile
 from copy import deepcopy
@@ -15,7 +16,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.8.1"
+APP_VERSION = "0.9.0"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -420,8 +421,43 @@ def add_craft(plan, recipe, crafts):
     existing["amount"] += crafts
 
 
+def profile_cache(profile):
+    return PlanCache(PROFILE_ROOT.parent, profile.id, APP_VERSION)
+
+
+def calculate_profile(profile, item, amount, unit="item", cancel=None):
+    grouped = group_recipes(profile.recipes)
+    # Include every reachable alternative and even absent outputs. A new
+    # supplier can change the winner without touching the old winning path.
+    pending = [(item, unit)]
+    reachable = {}
+    while pending:
+        name, u = pending.pop()
+        key = material_key(name, u)
+        if key in reachable:
+            continue
+        base = key in profile.base_materials
+        routes = []
+        reachable[key] = [base, profile.preferred_routes.get(name.lower()), routes]
+        if not base:
+            for r in grouped.get(name.lower(), []):
+                if unit_kind(r.output_unit) == unit_kind(u):
+                    machine = r.machine or "Recipe"
+                    routes.append([vars(r), profile.machines.get(machine), profile.machines.get(machine.lower())])
+                    pending.extend((p["item"], p.get("unit", "item")) for p in r.inputs)
+    fingerprint = digest([APP_VERSION, "plan", item, amount, unit, reachable])
+    with profile_cache(profile) as cache:
+        plan = cache.get(fingerprint)
+        if plan is None:
+            plan = build_best_plan(item, amount, grouped, unit, profile.preferred_routes,
+                                   profile.base_materials, profile.machines, cancel, cache)
+            if plan and not plan["optimisation"]["cancelled"] and not (cancel and cancel.is_set()):
+                cache.put(fingerprint, plan)
+        return plan
+
+
 def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_routes=None,
-                    base_materials=None, machines=None, cancel=None):
+                    base_materials=None, machines=None, cancel=None, cache=None):
     preferred_routes = preferred_routes or {}
     base_materials = set(base_materials or [])
     root = material_key(item, unit)
@@ -483,7 +519,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
 
     def time_score(candidate_plan):
         if "schedule" not in candidate_plan:
-            schedule = schedule_plan(candidate_plan, lambda m: machine_settings(machines or {}, m), cancel)
+            schedule = schedule_plan(candidate_plan, lambda m: machine_settings(machines or {}, m), cancel, cache)
             if schedule is None:
                 raise InterruptedError
             candidate_plan["schedule"] = schedule
@@ -527,22 +563,26 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 source = "Desired" if len(options[key]) == 1 else "Selected"
                 plan["choices"].append(f"{source} route: {recipe.label()}")
                 plan["choice_ids"].append(recipe.id)
-            batch = recipe.output_base_amount()
-            successes = math.ceil(needed / batch)
-            crafts = recipe.attempts(successes)
+            def requirements():
+                batch = recipe.output_base_amount()
+                successes = math.ceil(needed / batch)
+                crafts = recipe.attempts(successes)
+                parts = [(name, u, child, qty * crafts if consumed else qty, consumed)
+                         for name, u, child, qty, consumed in ingredients(recipe)]
+                return batch, successes * batch, crafts, parts
+
+            batch, produced, crafts, parts = (cache.material(recipe, needed, requirements)
+                                             if cache else requirements())
             if not undecided:
                 add_craft(plan, recipe, crafts)
-            produced = successes * batch
             plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
                                       crafts=crafts, machine=recipe.machine))
             if produced > needed:
                 plan["surplus"][key] = dict(item=recipe.output, amount=produced - needed,
                                             unit=recipe.output_unit)
             dependencies = set()
-            for part_name, part_unit, child, quantity, consumed in ingredients(recipe):
-                if consumed:
-                    quantity *= crafts
-                else:
+            for part_name, part_unit, child, quantity, consumed in parts:
+                if not consumed:
                     plan["chain"].append(dict(item=part_name, amount=quantity,
                                               unit=part_unit, type="reusable"))
                 demand[child] = demand.get(child, 0) + quantity
@@ -960,7 +1000,7 @@ def _supply_runs(incoming, needed, batch, slots, duration, cancel):
     return events + [tail]
 
 
-def schedule_plan(plan, machine_setting, cancel=None):
+def schedule_plan(plan, machine_setting, cancel=None, cache=None):
     # The planner emits consumers before suppliers. Each consumer's latest
     # feasible starts are deadlines for its suppliers. With equal durations
     # per process and dedicated slots, moving any start earlier can only
@@ -970,6 +1010,7 @@ def schedule_plan(plan, machine_setting, cancel=None):
     tick_scale = math.lcm(*(Fraction(str(ticks)).denominator for _, ticks in settings.values()))
     unknown = {t["machine"] for t in tasks if settings[t["id"]][1] <= 0}
     requests = {}
+    parent_keys = {}
     rows = []
     for task in tasks:
         slots, duration = settings[task["id"]]
@@ -978,7 +1019,20 @@ def schedule_plan(plan, machine_setting, cancel=None):
         groups = (crafts + slots - 1) // slots
         incoming = requests.pop(task["key"], [])
         runs = None
-        if not incoming or unknown:
+        saved = None
+        if cache and not unknown:
+            # Parent signatures represent the complete deadline streams,
+            # including every consumer of a shared supplier.
+            signature = digest([APP_VERSION, "schedule", tick_scale, slots, duration,
+                                task["key"], crafts, task["needed"], task["batch"],
+                                task.get("chance"), bool(task["depends_on"]),
+                                parent_keys.pop(task["key"], [])])
+            saved = cache.get(signature)
+        if saved:
+            first, finish, runs, parallel = saved
+            if parallel:
+                runs = _Parallel(runs)
+        elif not incoming or unknown:
             runs = []
             if crafts >= slots:
                 runs.append((-duration, duration, slots, crafts // slots))
@@ -1017,9 +1071,12 @@ def schedule_plan(plan, machine_setting, cancel=None):
                     runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
                 except InterruptedError:
                     return None
-        if runs:
+        if runs and not saved:
             first = min(t - gap * (n - 1) for t, gap, _, n in runs)
             finish = max(r[0] for r in runs) + duration
+        if cache and not unknown and not saved:
+            cache.put(signature, [first, finish, runs if task["depends_on"] else None,
+                                  bool(task["depends_on"]) and isinstance(runs, _Parallel)])
         first, finish = Fraction(first, tick_scale), Fraction(finish, tick_scale)
         rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts, recipe_id=task["id"],
                          start=first, finish=finish, duration=finish - first,
@@ -1033,6 +1090,8 @@ def schedule_plan(plan, machine_setting, cancel=None):
             pair = amounts.setdefault(key, [0, 0])
             pair[0 if part.get("consumed", True) else 1] += to_base_amount(part["amount"], unit)
         for key, (consumed, kept) in amounts.items():
+            if cache:
+                parent_keys.setdefault(key, []).append([signature, consumed, kept])
             requests.setdefault(key, []).append((runs, consumed, kept))
 
     total = -min((r["start"] for r in rows), default=0)

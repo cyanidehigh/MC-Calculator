@@ -292,7 +292,9 @@ class CalculatorApp(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(12, 8, 12, 12)
         self.status = label("")
-        root.addLayout(row(label("MCCalculator", "brand"), label("  Production Chain Calculator"),
+        self.clear_cache = button("Clear cache", self.clear_profile_cache)
+        self.clear_cache.setToolTip("Remove saved calculations for the active profile")
+        root.addLayout(row(label("MCCalculator", "brand"), label("  Production Chain Calculator"), self.clear_cache,
                            None, self.status, label(f"   V{core.APP_VERSION}", "sub")))
         split = QSplitter()
         root.addWidget(split)
@@ -992,6 +994,13 @@ class CalculatorApp(QMainWindow):
     def request(self):
         return (self.revision, self.target.currentText().strip(), self.amount.text(), self.target_unit.currentText())
 
+    def clear_profile_cache(self):
+        try:
+            core.profile_cache(self.profile).clear()
+            self.status.setText("Calculation cache cleared")
+        except OSError as error:
+            QMessageBox.warning(self, "Clear cache", str(error))
+
     def calculate(self):
         if self.future:
             self.cancel.set()
@@ -1006,15 +1015,14 @@ class CalculatorApp(QMainWindow):
         except ValueError as error:
             QMessageBox.warning(self, "Calculate", str(error))
             return
-        profile = self.profile
+        profile = deepcopy(self.profile)
+        self.clear_cache.setEnabled(False)
         cancel = self.cancel = Event()
         result = self.future = Future()
 
         def work():
             try:
-                result.set_result(core.build_best_plan(target, amount, core.group_recipes(profile.recipes),
-                                  unit=unit, preferred_routes=profile.preferred_routes,
-                                  base_materials=profile.base_materials, machines=profile.machines, cancel=cancel))
+                result.set_result(core.calculate_profile(profile, target, amount, unit, cancel))
             except Exception as error:
                 result.set_exception(error)
 
@@ -1037,6 +1045,7 @@ class CalculatorApp(QMainWindow):
             return
         self.timer.stop()
         result, self.future = self.future, None
+        self.clear_cache.setEnabled(True)
         self.go.setText("Calculate")
         if self.pending != self.request():
             self.status.setText("Inputs changed. Calculate again.")

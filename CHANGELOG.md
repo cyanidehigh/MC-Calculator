@@ -8,6 +8,12 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.9.0 | 2026-12-26
+
+- Added persistent per-profile caching for production plans, ingredient demand
+  and machine schedules. Relevant changes trigger whole-chain route checks.
+- Added Clear cache for the active profile. Recipes are not affected.
+
 ## V0.8.1 | 2026-12-25
 
 - Reduced calculation time for large production chains by reusing recipe inputs

@@ -1,4 +1,4 @@
-# MCCalculator V0.8.1
+# MCCalculator V0.9.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -50,11 +50,25 @@ profile/
 This means the whole folder can be moved to another drive or computer. Keep these together:
 
 - `desktop_app.py`
+- `plan_cache.py`
 - `qt_ui.py`
 - `requirements.txt`
 - `launch.bat`
 - `profile/`
 - `assets/` if you want the logo
+
+## Calculation Cache
+
+The app stores recent calculations in `calculation-cache/` beside the profile
+folder. You can leave this folder behind when moving computers. Each profile
+has its own cache. Choose **Clear cache** to remove its saved calculations
+without changing recipes, machines or preferences.
+
+Repeat requests can reuse the whole plan, even after a restart or an unrelated
+recipe edit. Changes to reachable recipes (including alternatives), routes,
+base materials or machine settings trigger a fresh optimisation. Matching
+material calculations and machine schedules can still be reused. A new app
+version starts with fresh results.
 
 ## Profile Recovery
 
