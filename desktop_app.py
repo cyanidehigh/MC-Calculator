@@ -9,7 +9,7 @@ import tempfile
 from copy import deepcopy
 import math
 from fractions import Fraction
-from graphlib import CycleError, TopologicalSorter
+from graphlib import CycleError
 import re
 import sys
 import heapq
@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.10.0"
+APP_VERSION = "0.10.1"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -497,19 +497,18 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
     def expand(selected):
         # Only follow selected edges. A cycle in a rejected alternative must
         # never turn a valid supplier into a raw input.
-        graph = TopologicalSorter()
+        edges = {}
+        degree = {root: 0}
         materials = {}
         recipes = {}
         undecided = []
-        pending = [(item, unit)]
+        pending = [(item, unit, root)]
         while pending:
-            name, u = pending.pop()
-            key = material_key(name, u)
+            name, u, key = pending.pop()
             if key in materials:
                 continue
             materials[key] = (name, u)
-            graph.add(key)
-            candidates = routes(name, u)
+            candidates = options[key] if key in options else routes(name, u)
             if not candidates:
                 continue
             if len(candidates) > 1 and key not in selected:
@@ -517,10 +516,21 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 continue
             recipe = selected.get(key, candidates[0])
             recipes[key] = recipe
-            for child_name, child_unit, child, _, _ in ingredients(recipe):
-                graph.add(child, key)
-                pending.append((child_name, child_unit))
-        return list(graph.static_order()), materials, recipes, undecided
+            edges[key] = ingredients(recipe)
+            for child_name, child_unit, child, _, _ in edges[key]:
+                degree[child] = degree.get(child, 0) + 1
+                pending.append((child_name, child_unit, child))
+        # Preserve insertion order within each topological level, including
+        # repeated inputs, without allocating a sorter node per branch.
+        order = [key for key, count in degree.items() if not count]
+        for key in order:
+            for _, _, child, _, _ in edges.get(key, ()):
+                degree[child] -= 1
+                if not degree[child]:
+                    order.append(child)
+        if len(order) != len(degree):
+            raise CycleError
+        return order, materials, recipes, undecided
 
     def time_score(candidate_plan):
         if "schedule" not in candidate_plan:
@@ -533,6 +543,8 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         return unknown, 0 if unknown else schedule["total_ticks"]
 
     best = score = None
+    partials = {}
+    leaf_costs = {}
     timing_incomplete = False
     checked = pruned = 0
     stack = [{}]
@@ -549,6 +561,40 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         # Unresolved suppliers contribute zero until chosen. Adding positive
         # demand cannot reduce committed raw use, but CAN consume surplus.
         demand = {root: amount}
+        if undecided:
+            missing = bound = 0
+            for key in order:
+                needed = demand[key]
+                if key not in recipes:
+                    if key not in undecided:
+                        bound += needed
+                        missing += key not in base_materials
+                    continue
+                recipe = recipes[key]
+                identity = recipe.id, needed
+                if identity not in partials:
+                    runs = recipe.attempts(math.ceil(needed / recipe.output_base_amount()))
+                    partials[identity] = [(child, qty * runs if consumed else qty)
+                                          for _, _, child, qty, consumed in ingredients(recipe)]
+                for child, qty in partials[identity]:
+                    demand[child] = demand.get(child, 0) + qty
+            for key in undecided:
+                identity = key, demand[key]
+                if identity not in leaf_costs:
+                    costs = []
+                    for recipe in options[key]:
+                        runs = recipe.attempts(math.ceil(demand[key] / recipe.output_base_amount()))
+                        costs.append(sum(qty * runs if consumed else qty
+                                         for name, u, _, qty, consumed in ingredients(recipe)
+                                         if not routes(name, u)))
+                    leaf_costs[identity] = min(costs)
+                bound += leaf_costs[identity]
+            if score and (missing, bound) > score[:2]:
+                pruned += 1
+                continue
+            key = undecided[0]
+            stack.extend({**selected, key: r} for r in reversed(options[key]))
+            continue
         plan = empty_plan()
         tasks = {}
         missing = 0
@@ -556,15 +602,13 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             name, u = materials[key]
             needed = demand[key]
             if key not in recipes:
-                if key in undecided:
-                    continue
                 add_raw(plan, name, needed, u)
                 kind = "raw" if key in base_materials else "missing"
                 missing += int(kind == "missing")
                 plan["chain"].append(dict(item=name, amount=needed, unit=u, type=kind))
                 continue
             recipe = recipes[key]
-            if not undecided and key in alternatives:
+            if key in alternatives:
                 source = "Desired" if len(options[key]) == 1 else "Selected"
                 plan["choices"].append(f"{source} route: {recipe.label()}")
                 plan["choice_ids"].append(recipe.id)
@@ -578,8 +622,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
 
             batch, produced, crafts, parts = (cache.material(recipe, needed, requirements)
                                              if cache else requirements())
-            if not undecided:
-                add_craft(plan, recipe, crafts)
+            add_craft(plan, recipe, crafts)
             plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
                                       crafts=crafts, machine=recipe.machine))
             if produced > needed:
@@ -599,22 +642,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
 
 
         plan["cost"] = sum(row["amount"] for row in plan["raw"].values())
-        if undecided:
-            bound = plan["cost"]
-            for key in undecided:
-                # Direct leaf costs are additive even for shared raw inputs.
-                def leaf_cost(recipe):
-                    runs = recipe.attempts(math.ceil(demand[key] / recipe.output_base_amount()))
-                    return sum(qty * (runs if consumed else 1)
-                               for name, u, _, qty, consumed in ingredients(recipe)
-                               if not routes(name, u))
-                bound += min(map(leaf_cost, options[key]))
-            if score and (missing, bound) > score[:2]:
-                pruned += 1
-                continue
-            key = undecided[0]
-            stack.extend({**selected, key: r} for r in reversed(options[key]))
-            continue
+
 
         checked += 1
         for task in tasks.values():
@@ -706,9 +734,10 @@ def _attempt_deadlines(requests, needed, batch, chance, cancel):
     # Work back from cumulative demand so shared drops and fractional
     # expected attempts are rounded only once across all consumers.
     rate = Fraction(str(chance)) / 100
+    num, den = rate.numerator, rate.denominator
     def attempts(quantity):
         successes = (quantity + batch - 1) // batch
-        return (successes * rate.denominator + rate.numerator - 1) // rate.numerator
+        return (successes * den + num - 1) // num
 
     remaining = attempts(needed)
     streams = (_requests(*request) for request in requests)
@@ -939,6 +968,70 @@ def _continuous_runs(incoming, needed, batch, slots, duration, cancel):
     return _Parallel((start, duration, size, waves) for (start, waves), size in combined.items())
 
 
+def _periodic_supply(incoming, needed, batch, slots, duration):
+    # Split at changes in the active streams. Within a segment the demand
+    # pattern repeats once both the deadlines and batch remainder line up.
+    if any(k for _, _, k in incoming) or sum(len(r) for r, _, _ in incoming) > 24:
+        return None
+    streams = [(-t, g or 1, s * u, n) for r, u, _ in incoming for t, g, s, n in r]
+    if sum(n for _, _, _, n in streams) < 100000 or any(not g and n > 1
+            for r, _, _ in incoming for _, g, _, n in r):
+        return None
+    # An upper bound on demand in ANY duration-wide half-open window.
+    # Cumulative batch rounding adds at most the ceiling of that demand.
+    uncongested = sum(min(n, (duration + g - 1) // g) * q
+                      for _, g, q, n in streams) <= slots * batch
+    boundaries = sorted({x for t, g, _, n in streams for x in (t, t + g * n)})
+    runs = _Parallel()
+    for a, b in zip(boundaries, boundaries[1:]):
+        active = [(t, g, q) for t, g, q, n in streams if t <= a < t + g * n]
+        if not active:
+            continue
+        period = math.lcm(*(g for _, g, _ in active))
+        volume = sum(period // g * q for _, g, q in active)
+        period *= batch // math.gcd(volume, batch)
+        if sum(1 + min(period, b - a) // g for _, g, _ in active) > 2048:
+            return None
+        cycles, tail = divmod(b - a, period)
+        for length, repeats in ((period, cycles), (tail, 1)):
+            if not length or not repeats:
+                continue
+            events = {}
+            for t, g, q in active:
+                for back in range(a + (t - a) % g, a + length, g):
+                    events[back] = events.get(back, 0) + q
+            if not uncongested and repeats > 1 and duration > period:
+                return None
+            initial = needed
+            for back, qty in sorted(events.items()):
+                count = (needed + batch - 1) // batch
+                needed -= qty
+                count -= (needed + batch - 1) // batch
+                if count > slots * 64 or (count and back + (count - 1) // slots * duration >= a + length):
+                    return None
+                for i in range(0, count, slots):
+                    runs.append((-back - (1 + i // slots) * duration, period,
+                                 min(slots, count - i), repeats))
+            needed -= (initial - needed) * (repeats - 1)
+            a += length * repeats
+            if len(runs) > (4096 if uncongested else 256):
+                return None
+    if uncongested:
+        return runs
+    # The proposed starts are latest possible for each deadline separately.
+    # Accept only if every rotation fits, including across segment joins.
+    for t, gap, _, n in runs:
+        for when in (t, t - gap * (n - 1)):
+            occupied = 0
+            for start, step, size, count in runs:
+                lo = max(0, (start - when + step - 1) // step)
+                hi = min(count, (start - when + duration - 1) // step + 1)
+                occupied += max(0, hi - lo) * size
+            if occupied > slots:
+                return None
+    return runs
+
+
 def _supply_runs(incoming, needed, batch, slots, duration, cancel):
     # Split off an isolated, regular stream at the early end of the timeline.
     # Check the join for slot conflicts before using the compressed run.
@@ -1047,6 +1140,8 @@ def _machine_window(task, slots, duration, incoming, unknown, cancel):
                 and used * size == slots * batch):
             # One wave feeds exactly one downstream wave.
             runs = [(last - duration, max(duration, spacing), slots, repeats)]
+        elif task["depends_on"] and (periodic := _periodic_supply(incoming, needed, batch, slots, duration)):
+            runs = periodic
         elif task["depends_on"] and slots == 1 and needed >= 10000 * batch:
             try:
                 runs = _busy_tail(incoming, needed, batch, slots, duration, cancel)

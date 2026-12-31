@@ -8,6 +8,13 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.10.1 | 2026-12-31
+
+- Reuse exact ingredient totals when comparing partial routes and defer
+  building detailed results until a route is complete.
+- Group repeated machine deadlines into cycles when batch rounding and
+  available slots permit. Otherwise retain individual event scheduling.
+
 ## V0.10.0 | 2026-12-31
 
 - Schedule large independent machine workloads in separate processes.

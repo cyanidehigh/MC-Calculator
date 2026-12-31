@@ -41,6 +41,28 @@ def earliest_shared_finish(times, slots, batch, needs):
 
 
 class TimingTests(unittest.TestCase):
+    def test_periodic_supply_matches_individual_events(self):
+        from collections import Counter
+        for streams, batch, slots, duration in [
+            ([([(-7, 5, 1, 100003)], 2, 0)], 9, 1, 5),
+            ([([(-12, 1200, 1, 100001)], 2, 0)], 1, 1, 5),
+            ([([(-3, 1, 1, 100001)], 4, 0), ([(-8, 5, 1, 15000)], 9, 0)], 16, 64, 20),
+        ]:
+            needed = sum(n * s * u for r, u, _ in streams for _, _, s, n in r)
+            args = streams, needed, batch, slots, duration
+            runs = app._periodic_supply(*args)
+            self.assertLess(len(runs), 256)
+            expected, actual = Counter(), Counter()
+            for t, count in app._latest_starts(*args, None):
+                expected[t] += count
+            for back, count in app._requests(runs, 1, 0):
+                actual[-back] += count
+            self.assertEqual(expected, actual)
+
+    def test_periodic_supply_rejects_conflicting_slots(self):
+        streams = [([(-2, 8, 1, 100001)], 2, 0)]
+        self.assertIsNone(app._periodic_supply(streams, 200002, 1, 1, 5))
+
     def test_parallel_shared_supplier(self):
         recipes = [recipe("Target", part("A"), part("B")),
                    recipe("A", part("Plate")), recipe("B", part("Plate", 2)),
