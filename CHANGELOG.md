@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.7 | 2026-12-31
+
+- Bundle Connect V0.3.0 with independently scrolling Remote grids, manual
+  process selection, quantities, chances, reusable inputs and route settings.
+
 ## V0.11.6 | 2026-12-31
 
 - Bundle Connect V0.2.0 for offline install and update. The Remote previews

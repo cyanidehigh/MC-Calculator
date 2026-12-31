@@ -9,5 +9,5 @@ $sources = Get-ChildItem "$PSScriptRoot/src/main/java/mccalculatorconnect/*.java
 $cp = (@($Jei) + $jars.FullName) -join [IO.Path]::PathSeparator
 javac --release 17 -proc:none -cp $cp -d $classes $sources.FullName
 if ($LASTEXITCODE) { throw 'Compilation failed' }
-jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.2.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
+jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.3.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
 if ($LASTEXITCODE) { throw 'Packaging failed' }

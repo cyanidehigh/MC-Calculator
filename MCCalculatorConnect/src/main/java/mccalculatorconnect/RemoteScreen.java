@@ -9,12 +9,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.ClickType;
 import net.minecraft.world.inventory.Slot;
-import mccalculatorconnect.RemoteMenu.Group;
+import java.util.List;
+import mccalculatorconnect.RemoteMenu.Entry;
 
 final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
+    private static final int COLS = 7, CELL = 22, LEFT = 46, OUT = 18, IN = 87;
+    private static final int GOLD = 0xffffbf47, LIGHT = 0xffe5e5e5;
     private final RemoteMenu draft;
-    private EditBox machine;
-    private int x, y, visible;
+    private EditBox machine, qty, chance;
+    private Button kept, preferred, base, previous, next;
+    private boolean loading;
+    private int x, y;
     private static RemoteMenu approved;
     private static java.lang.ref.WeakReference<Player> owner = new java.lang.ref.WeakReference<>(null);
 
@@ -23,12 +28,7 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
             owner = new java.lang.ref.WeakReference<>(player);
             approved = null;
         }
-        RemoteMenu menu = new RemoteMenu();
-        if (approved != null) {
-            menu.capture(approved.rows, approved.machines);
-            menu.machine = approved.machine;
-            menu.approved = true;
-        }
+        var menu = approved == null ? new RemoteMenu() : approved.snapshot();
         Minecraft.m_91087_().m_91152_(new RemoteScreen(menu, player));
     }
 
@@ -36,38 +36,84 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
         super(menu, player.m_150109_(), Component.m_237113_("MCCalc Remote"));
         draft = menu;
         f_97726_ = 232;
-        f_97727_ = 218;
+        f_97727_ = 226;
     }
 
-    private void button(String text, int left, int top, int width, Runnable action) {
-        m_142416_(Button.m_253074_(Component.m_237113_(text), b -> action.run())
+    private Button button(String title, int left, int top, int width, Runnable action) {
+        return m_142416_(Button.m_253074_(Component.m_237113_(title), b -> action.run())
             .m_252987_(x + left, y + top, width, 18).m_253136_());
+    }
+
+    private EditBox field(String name, int left, int top, int width, int limit,
+                          java.util.function.Consumer<String> setter) {
+        var box = new EditBox(f_96547_, x + left, y + top, width, 15, Component.m_237113_(name));
+        box.m_94199_(limit);
+        box.m_94151_(s -> {
+            if (!loading) { setter.accept(s); changed(); }
+        });
+        return m_142416_(box);
     }
 
     @Override protected void m_7856_() {
         super.m_7856_();
         x = f_97735_;
         y = f_97736_;
-        visible = 6;
-        machine = new EditBox(f_96547_, x + 31, y + 32, 170, 16, Component.m_237113_("Machine"));
-        machine.m_94199_(128);
+        machine = field("Machine", 68, 67, 133, 128, s -> draft.machine = s);
+        loading = true;
         machine.m_94144_(draft.machine);
-        machine.m_94151_(value -> { draft.machine = value; changed(); });
-        m_142416_(machine);
-        button("<", 8, 31, 19, () -> cycleMachine(-1));
-        button(">", 205, 31, 19, () -> cycleMachine(1));
-        button("Approve", 8, 193, 76, this::approve);
-        button("Clear", 88, 193, 62, () -> {
+        loading = false;
+        button("<", 46, 65, 18, () -> cycleMachine(-1));
+        button(">", 205, 65, 18, () -> cycleMachine(1));
+        for (int top : new int[]{OUT, IN}) {
+            button("^", 204, top, 19, () -> scroll(top, -1));
+            button("v", 204, top + 24, 19, () -> scroll(top, 1));
+        }
+        previous = button("<", 8, 134, 18, () -> cycle(-1));
+        next = button(">", 206, 134, 18, () -> cycle(1));
+        qty = field("Quantity", 36, 156, 65, 19, s -> draft.selected.quantity = s);
+        chance = field("Chance", 157, 156, 52, 12, s -> draft.selected.chance = s);
+        kept = button("", 110, 154, 114, () -> { draft.selected.kept ^= true; changed(); });
+        preferred = button("", 8, 176, 106, () -> { draft.preferred ^= true; changed(); });
+        base = button("", 118, 176, 106, () -> { draft.base ^= true; changed(); });
+        button("Clear", 8, 200, 61, () -> {
             approved = null;
-            draft.capture(java.util.List.of(), java.util.List.of());
+            draft.capture(List.of(), List.of());
             machine.m_94144_("");
+            select(null);
         });
-        button("Close", 154, 193, 70, this::m_7379_);
+        button("Cancel", 74, 200, 67, this::m_7379_);
+        button("Approve", 146, 200, 78, this::approve);
+        select(draft.selected);
+    }
+
+    private static void check(Button b, String name, boolean on) {
+        b.m_93666_(Component.m_237113_((on ? "[x] " : "[ ] ") + name));
+    }
+
+    private void refresh() {
+        check(preferred, "Desired route", draft.preferred);
+        check(base, "Base material", draft.base);
+        check(kept, "Doesn't use", draft.selected != null && draft.selected.kept);
     }
 
     private void changed() {
         draft.approved = false;
         draft.notice = "";
+        refresh();
+    }
+
+    private void select(Entry entry) {
+        m_7522_(null);
+        draft.selected = entry;
+        loading = true;
+        qty.f_93624_ = entry != null;
+        chance.f_93624_ = entry != null && entry.output();
+        kept.f_93624_ = entry != null && !entry.output();
+        previous.f_93624_ = next.f_93624_ = entry != null && entry.group.choices().size() > 1;
+        qty.m_94144_(entry == null ? "" : entry.quantity);
+        chance.m_94144_(entry == null ? "" : entry.chance);
+        loading = false;
+        refresh();
     }
 
     private void cycleMachine(int step) {
@@ -77,16 +123,54 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
         machine.m_94144_(draft.machines.get(Math.floorMod(i < 0 ? (step > 0 ? 0 : -1) : i + step, n)));
     }
 
+    private void cycle(int step) {
+        draft.selected.cycle(step);
+        select(draft.selected);
+        changed();
+    }
+
     private void approve() {
-        if (draft.rows.isEmpty() || draft.machine.isBlank()) {
-            draft.notice = draft.rows.isEmpty() ? "Capture a recipe first" : "Choose or enter a machine";
+        if (draft.outputs.isEmpty() || draft.machine.isBlank()) {
+            draft.notice = draft.outputs.isEmpty() ? "Capture a recipe first" : "Enter a machine";
             return;
         }
-        approved = new RemoteMenu();
-        approved.capture(draft.rows, draft.machines);
-        approved.machine = draft.machine;
+        for (var list : List.of(draft.outputs, draft.inputs)) {
+            for (Entry entry : list) {
+                if (!entry.problem().isEmpty()) {
+                    int top = entry.output() ? OUT : IN;
+                    scroll(top, list.indexOf(entry) / COLS - offset(top));
+                    select(entry);
+                    draft.notice = entry.problem();
+                    return;
+                }
+            }
+        }
+        approved = draft.snapshot();
         draft.approved = true;
         draft.notice = "";
+    }
+
+    private List<Entry> entries(int top) { return top == OUT ? draft.outputs : draft.inputs; }
+    private int offset(int top) { return top == OUT ? draft.outputRow : draft.inputRow; }
+    private void scroll(int top, int step) {
+        int maximum = (entries(top).size() + COLS - 1) / COLS - 2;
+        int row = Math.max(0, Math.min(maximum, offset(top) + step));
+        if (top == OUT) draft.outputRow = row;
+        else draft.inputRow = row;
+    }
+
+    private int grid(double mx, double my) {
+        if (mx < x + LEFT || mx >= x + LEFT + COLS * CELL) return -1;
+        if (my >= y + OUT && my < y + OUT + 2 * CELL) return OUT;
+        if (my >= y + IN && my < y + IN + 2 * CELL) return IN;
+        return -1;
+    }
+
+    private Entry hovered(double mx, double my) {
+        int top = grid(mx, my);
+        if (top < 0) return null;
+        int index = (offset(top) + (int)(my - y - top) / CELL) * COLS + (int)(mx - x - LEFT) / CELL;
+        return index < entries(top).size() ? entries(top).get(index) : null;
     }
 
     // The menu is local. Do not send vanilla slot clicks or close a server menu.
@@ -95,28 +179,31 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
     @Override public void m_7861_() {}
     @Override protected void m_280003_(GuiGraphics gui, int mx, int my) {}
 
-    private int hovered(double mx, double my) {
-        if (mx < x + 8 || mx >= x + 224 || my < y + 56 || my >= y + 176) return -1;
-        int index = draft.offset + (int)((my - y - 56) / 20);
-        return index < draft.rows.size() ? index : -1;
+    // Don't treat typed letters (notably the inventory key) as container shortcuts.
+    @Override public boolean m_7933_(int key, int scan, int mods) {
+        for (var box : List.of(machine, qty, chance)) {
+            if (box.m_93696_()) {
+                if (key == 256 || key == 257) m_7522_(null);
+                else box.m_7933_(key, scan, mods);
+                return true;
+            }
+        }
+        return super.m_7933_(key, scan, mods);
     }
 
     @Override public boolean m_6375_(double mx, double my, int key) {
-        int i = hovered(mx, my);
-        if (i < 0) return super.m_6375_(mx, my, key);
-        Group g = draft.rows.get(i);
-        if (g.choices().size() > 1) {
-            int selected = Math.floorMod(g.selected() + (key == 1 ? -1 : 1), g.choices().size());
-            draft.rows.set(i, new Group(g.role(), g.choices(), selected, g.slots()));
-            changed();
-        }
+        Entry e = hovered(mx, my);
+        if (e == null) return super.m_6375_(mx, my, key);
+        draft.notice = "";
+        select(e);
+        if (key == 1 && e.group.choices().size() > 1) cycle(1);
         return true;
     }
 
     @Override public boolean m_6050_(double mx, double my, double delta) {
-        if (hovered(mx, my) < 0) return super.m_6050_(mx, my, delta);
-        draft.offset = Math.max(0, Math.min(draft.rows.size() - visible,
-            draft.offset - (int)Math.signum(delta)));
+        int top = grid(mx, my);
+        if (top < 0) return super.m_6050_(mx, my, delta);
+        scroll(top, -(int)Math.signum(delta));
         return true;
     }
 
@@ -124,43 +211,60 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
         gui.m_280056_(f_96547_, value, x + left, y + top, colour, false);
     }
 
+    private void drawGrid(GuiGraphics gui, int top, Entry hover) {
+        var list = entries(top);
+        text(gui, top == OUT ? "Out" : "In", 9, top + 10, GOLD);
+        text(gui, Integer.toString(list.size()), 9, top + 24, LIGHT);
+        for (int i = 0; i < COLS * 2; i++) {
+            int left = LEFT + CELL * (i % COLS), row = top + CELL * (i / COLS);
+            int index = offset(top) * COLS + i;
+            Entry e = index < list.size() ? list.get(index) : null;
+            int colour = e == null ? 0xff45474a : e == draft.selected ? GOLD :
+                e == hover ? LIGHT : e.kept ? 0xff67c8be : 0xff77797b;
+            int a = x + left, b = y + row;
+            gui.m_280509_(a, b, a + 21, b + 21, colour);
+            gui.m_280509_(a + 1, b + 1, a + 20, b + 20, 0xff282b2f);
+            if (e == null) continue;
+            String count = e.quantity.length() > 3 ? "..." : e.quantity;
+            if (!e.part().icon().m_41619_()) {
+                gui.m_280480_(e.part().icon(), a + 2, b + 2);
+                gui.m_280302_(f_96547_, e.part().icon(), a + 2, b + 2, count);
+            } else {
+                text(gui, "mB", left + 3, row + 2, 0xff74cfff);
+                text(gui, count, left + 2, row + 11, LIGHT);
+            }
+        }
+    }
+
     @Override protected void m_7286_(GuiGraphics gui, float delta, int mx, int my) {
-        gui.m_280509_(x, y, x + 232, y + 218, 0xff866c42);
-        gui.m_280509_(x + 1, y + 1, x + 231, y + 217, 0xff17181b);
-        text(gui, "MCCalc Remote", 9, 7, 0xffffbf47);
-        int n = draft.rows.size();
-        if (n > 0) text(gui, (draft.offset + 1) + "-" + Math.min(draft.offset + visible, n)
-            + " / " + n, 149, 7, 0xffdddddd);
-        text(gui, "Machine (" + draft.machines.size() + " suggestions)", 9, 20, 0xffc1c6ca);
-        if (n == 0) {
-            gui.m_280137_(f_96547_, RemoteMenu.ready ? "Select a JEI recipe with +" : "JEI unavailable",
-                          x + 116, y + 109, 0xffcccccc);
+        gui.m_280509_(x, y, x + 232, y + 226, 0xff866c42);
+        gui.m_280509_(x + 1, y + 1, x + 231, y + 225, 0xff17181b);
+        text(gui, "MCCalc Remote", 9, 6, GOLD);
+        text(gui, draft.approved ? "Approved" : "Draft", 164, 6, LIGHT);
+        drawGrid(gui, OUT, hovered(mx, my));
+        drawGrid(gui, IN, hovered(mx, my));
+        text(gui, "Process", 5, 70, LIGHT);
+        Entry e = draft.selected;
+        String line = !RemoteMenu.ready ? "JEI unavailable" : "Select a JEI recipe with +";
+        if (e != null) {
+            int n = e.group.choices().size();
+            line = (n > 1 ? (e.choice + 1) + "/" + n + " " : "") + e.part().name() + e.part().unit();
+            text(gui, "Qty", 9, 159, LIGHT);
+            if (e.output()) {
+                text(gui, "Chance", 112, 159, LIGHT);
+                text(gui, "%", 213, 159, LIGHT);
+            }
         }
-        for (int i = 0; i < visible && draft.offset + i < n; i++) {
-            Group g = draft.rows.get(draft.offset + i);
-            int top = 56 + i * 20;
-            gui.m_280509_(x + 8, y + top, x + 224, y + top + 19,
-                hovered(mx, my) == draft.offset + i ? 0xff41444b : 0xff24262a);
-            boolean out = g.role().equals("OUTPUT");
-            text(gui, out ? "OUT" : g.role().equals("INPUT") ? "IN" : "CAT",
-                 11, top + 6, out ? 0xff83e7a6 : 0xffefbe68);
-            var part = g.part();
-            if (!part.icon().m_41619_()) gui.m_280480_(part.icon(), x + 36, y + top + 1);
-            String qty = g.amount() + part.unit();
-            int right = 220 - f_96547_.m_92852_(Component.m_237113_(qty));
-            String alt = g.choices().size() > 1 ? (g.selected()+1) + "/" + g.choices().size() + " " : "";
-            text(gui, f_96547_.m_92834_(alt + part.name(), right - 60), 55, top + 6, 0xffeeeeee);
-            text(gui, qty, right, top + 6, 0xffffffff);
-        }
-        text(gui, !draft.notice.isEmpty() ? draft.notice : draft.approved ? "Approved for this session"
-            : "Preview only", 9, 180, draft.approved ? 0xff83e7a6 : 0xffefbe68);
+        boolean error = !draft.notice.isEmpty();
+        text(gui, f_96547_.m_92834_(error ? draft.notice : line, 174), 29, 139, error ? 0xffff8888 : LIGHT);
     }
 
     @Override public void m_88315_(GuiGraphics gui, int mx, int my, float delta) {
         m_280273_(gui);
         super.m_88315_(gui, mx, my, delta);
-        int i = hovered(mx, my);
-        if (i >= 0 && !draft.rows.get(i).part().icon().m_41619_())
-            gui.m_280153_(f_96547_, draft.rows.get(i).part().icon(), mx, my);
+        Entry e = hovered(mx, my);
+        if (e == null) return;
+        if (!e.part().icon().m_41619_()) gui.m_280153_(f_96547_, e.part().icon(), mx, my);
+        else gui.m_280557_(f_96547_, Component.m_237113_(e.part().name() + " " + e.quantity + " mB"), mx, my);
     }
 }

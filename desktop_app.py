@@ -22,10 +22,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.6"
-CONNECT_VERSION = "0.2.0"
+APP_VERSION = "0.11.7"
+CONNECT_VERSION = "0.3.0"
 CONNECT_JAR = f"MCCalculatorConnect-1.20.1-forge-{CONNECT_VERSION}.jar"
-CONNECT_SHA256 = "62f2cf3efcacfe28409b54191db4077089eb4f63cbe32c4a9df8c77e52e4d4e8"
+CONNECT_SHA256 = "90b7308901deb52db765f312ffea6333ab07f9d69a8bb7f2c1d99478cdfc94db"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -538,6 +538,7 @@ def connect_snapshot(target):
         "f43d0d25844314b78f45ae9fc951dd0529917a9d7382f8fa29fae39b87fa2cf4": "0.1.0",
         "d7730b4815446951e3e63042778eea888536671112afa2b9f36f93e81c675243": "0.1.1",
         "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf": "0.1.1",
+        "62f2cf3efcacfe28409b54191db4077089eb4f63cbe32c4a9df8c77e52e4d4e8": "0.2.0",
         CONNECT_SHA256: CONNECT_VERSION,
     }
     if checksum not in known:
