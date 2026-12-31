@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.0"
+APP_VERSION = "0.11.1"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -192,6 +192,7 @@ class Profile:
     directory: Path = None
     snapshot: dict = field(default_factory=dict, repr=False)
     problems: list = field(default_factory=list)
+    has_saved_id: bool = False
 
 
 def material_key(item, unit="item"):
@@ -259,6 +260,7 @@ def load_profiles():
                     if key in metadata and not isinstance(metadata[key], kind):
                         raise ValueError(f"Invalid {key}")
                 profile.id = metadata.get("id") or profile.id
+                profile.has_saved_id = bool(metadata.get("id"))
                 profile.name = metadata.get("name") or profile.name
                 profile.preferred_routes = metadata.get("preferredRoutes") or {}
                 profile.base_materials = metadata.get("baseMaterials") or []
@@ -372,6 +374,7 @@ def write_profile(profile):
                 previous.rename(old)
             raise
         profile.directory = directory
+        profile.has_saved_id = True
         profile.snapshot = snapshot
         if old:
             try:

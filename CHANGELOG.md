@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.1 | 2026-12-31
+
+- Remember a local CurseForge instance per profile. Reopen the connection
+  to rescan, replace or remove the link, including when the folder has moved.
+
 ## V0.11.0 | 2026-12-31
 
 - Added a read-only CurseForge instance preview for Minecraft, loader,

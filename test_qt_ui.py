@@ -23,10 +23,54 @@ class DesktopTests(unittest.TestCase):
         swap = patch.object(core, "PROFILE_ROOT", Path(folder.name) / "profile")
         swap.start()
         self.addCleanup(swap.stop)
+        self.settings_path = str(Path(folder.name) / "connections.ini")
+        settings = patch.object(ui, "connection_settings", lambda: ui.QSettings(
+            self.settings_path, ui.QSettings.IniFormat))
+        settings.start()
+        self.addCleanup(settings.stop)
         self.w = ui.CalculatorApp()
         self.addCleanup(self.w.deleteLater)
         self.w.show()
         self.app.processEvents()
+
+    def test_profile_connections(self):
+        w = self.w
+        folder = Path(self.settings_path).parent / "Minecraft"
+        (folder / "mods").mkdir(parents=True)
+        metadata = folder / "minecraftinstance.json"
+        metadata.write_text('{"gameVersion":"1.20.1","baseModLoader":{"name":"forge-47"}}')
+
+        def action(text):
+            dialog = self.app.activeModalWidget()
+            for b in dialog.findChildren(ui.QPushButton):
+                if b.text() == text:
+                    b.click()
+                    return
+            dialog.reject()
+
+        def click(text, path):
+            with patch.object(ui.QFileDialog, "getExistingDirectory", return_value=str(path)):
+                ui.QTimer.singleShot(0, lambda: action(text))
+                w.connection.click()
+
+        click("Link", folder / "mods")
+        key = w.connection_key()
+        self.assertEqual(ui.connection_settings().value(key), str(folder))
+        self.assertNotIn(str(folder), (w.profile.directory / "profile.json").read_text())
+        w.persist(core.Profile("second", "Other"), new=True)
+        self.assertEqual(w.connection.text(), "Link modpack")
+        w.profiles = core.load_profiles()
+        w.load_profile(next(i for i, p in enumerate(w.profiles) if p.id != "second"))
+        self.assertEqual(w.connection.text(), "Modpack connection")
+        moved = folder.rename(folder.with_name("Moved"))
+        for command, expected in [("Cancel", folder), ("Replace link", moved)]:
+            ui.QTimer.singleShot(0, lambda: ui.QTimer.singleShot(0, lambda: action(command)))
+            click("Relink", moved)
+            self.assertEqual(ui.connection_settings().value(key), str(expected))
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Yes):
+            click("Unlink", moved)
+        self.assertFalse(ui.connection_settings().contains(key))
+        self.assertTrue((moved / metadata.name).exists())
 
     def click_recipe(self, item):
         tree = self.w.tree

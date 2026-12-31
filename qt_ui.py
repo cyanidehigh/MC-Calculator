@@ -7,7 +7,7 @@ from concurrent.futures import Future
 from copy import deepcopy
 from threading import Event, Thread
 
-from PySide6.QtCore import Qt, QTimer, QStringListModel, Signal
+from PySide6.QtCore import Qt, QTimer, QStringListModel, Signal, QSettings
 from PySide6.QtGui import QColor, QFont, QIcon, QPixmap, QTextCursor, QTextCharFormat, QPalette
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QFrame, QRadioButton,
@@ -74,6 +74,12 @@ QScrollBar::handle { background:#494949; border-radius:4px; min-height:20px; min
 QScrollBar::add-line,QScrollBar::sub-line { width:0;height:0; }
 QScrollBar::add-page,QScrollBar::sub-page { background:none; }
 """
+
+
+def connection_settings():
+    settings = QSettings(QSettings.IniFormat, QSettings.UserScope, "MCCalculator", "connections")
+    settings.setFallbacksEnabled(False)
+    return settings
 
 
 def label(text, style="muted"):
@@ -314,24 +320,42 @@ class CalculatorApp(QMainWindow):
             if p.problems:
                 QMessageBox.warning(self, "Read-only profile", p.name + "\n" + "\n".join(p.problems))
 
-    def preview_modpack(self):
-        folder = QFileDialog.getExistingDirectory(self, "Select CurseForge instance")
-        if not folder:
-            return
+    def connection_key(self):
+        return "instances/" + core.digest(self.profile.id)
+
+    def refresh_connection(self):
+        linked = connection_settings().value(self.connection_key(), "")
+        self.connection.setText("Modpack connection" if linked else "Link modpack")
+        self.connection.setToolTip(str(linked) if linked else "Select a CurseForge instance")
+
+    def preview_modpack(self, choose=False):
+        settings = connection_settings()
+        key = self.connection_key()
+        linked = settings.value(key, "", type=str)
+        selecting = choose or not linked
+        folder = linked
+        if selecting:
+            folder = QFileDialog.getExistingDirectory(self, "Select CurseForge instance")
+            if not folder:
+                return
+        title = "Detected instance" if selecting else "Linked instance"
         try:
             details = core.inspect_instance(folder)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Modpack detection", str(error))
-            return
+            if selecting:
+                QMessageBox.warning(self, "Modpack detection", str(error))
+                return
+            title = "Linked instance unavailable"
+            details = {"Folder": folder, "Issue": str(error)}
         dialog = QDialog(self)
-        dialog.setWindowTitle("Modpack connection preview")
+        dialog.setWindowTitle("Modpack connection: " + self.profile.name)
         dialog.setMinimumWidth(460)
         layout = QVBoxLayout(dialog)
-        layout.addWidget(label("Detected instance", "heading"))
+        layout.addWidget(label(title, "heading"))
         grid = QGridLayout()
         layout.addLayout(grid)
-        for i, (key, value) in enumerate(details.items()):
-            grid.addWidget(label(key), i, 0, Qt.AlignTop)
+        for i, (caption, value) in enumerate(details.items()):
+            grid.addWidget(label(caption), i, 0, Qt.AlignTop)
             field = QLabel()
             field.setTextFormat(Qt.PlainText)
             field.setText(value)
@@ -340,7 +364,35 @@ class CalculatorApp(QMainWindow):
             field.setMaximumWidth(450)
             grid.addWidget(field, i, 1)
         grid.setColumnStretch(1, 1)
-        layout.addLayout(row(label("Preview only. No link saved."), None, button("Close", dialog.accept)))
+        def apply_link():
+            if selecting:
+                if not self.profile.has_saved_id:
+                    if not self.persist(deepcopy(self.profile)):
+                        return
+                settings.setValue(key, details["Folder"])
+            else:
+                if QMessageBox.question(dialog, "Unlink modpack",
+                                        "Remove this link? Recipes and Minecraft files will stay unchanged.") != QMessageBox.Yes:
+                    return
+                settings.remove(key)
+            settings.sync()
+            if settings.status() != QSettings.NoError:
+                QMessageBox.warning(dialog, "Connection", "Could not save local connection settings.")
+                return
+            self.refresh_connection()
+            self.status.setText("Modpack linked" if selecting else "Modpack unlinked")
+            dialog.accept()
+
+        if selecting:
+            action = "Replace link" if linked else "Link"
+            layout.addLayout(row(None, button("Cancel", dialog.reject), button(action, apply_link, "primary")))
+        else:
+            def relink():
+                dialog.reject()
+                self.preview_modpack(True)
+
+            layout.addLayout(row(button("Unlink", apply_link, "danger"), None,
+                                 button("Relink", relink), button("Close", dialog.accept)))
         dialog.exec()
 
     def sidebar(self):
@@ -353,7 +405,8 @@ class CalculatorApp(QMainWindow):
         box.addLayout(row(button("Rename", self.rename), button("Delete", self.remove_profile, "danger"),
                           button("Save", lambda: self.persist(deepcopy(self.profile))),
                           button("Machines", self.machines)))
-        box.addWidget(button("Detect modpack", self.preview_modpack))
+        self.connection = button("Link modpack", lambda: self.preview_modpack())
+        box.addWidget(self.connection)
         box.addSpacing(8)
         self.count = label("")
         box.addLayout(row(label("Recipes", "heading"), None, self.count))
@@ -491,6 +544,7 @@ class CalculatorApp(QMainWindow):
     def load_profile(self, index):
         self.profile_index = index
         self.profile = self.profiles[index]
+        self.refresh_connection()
         self.profile_list.clear()
         self.profile_list.addItems([p.name for p in self.profiles])
         self.profile_list.setCurrentIndex(index)

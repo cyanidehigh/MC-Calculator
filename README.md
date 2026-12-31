@@ -1,4 +1,4 @@
-# MCCalculator V0.11.0
+# MCCalculator V0.11.1
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -59,11 +59,16 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 
 ## Modpack Detection
 
-Under Profile, choose **Detect modpack** and select a CurseForge instance
+Under Profile, choose **Link modpack** and select a CurseForge instance
 folder or its mods folder. This optional preview reads Minecraft and loader
 metadata and recognises conventional JEI and AE2 JAR filenames. Renamed
 files may not be recognised. A planned platform is not a compatibility
-guarantee. No link is saved and no mods are installed.
+guarantee. Confirm with **Link** to remember the folder for this profile.
+The path stays in local user settings, outside the portable profile.
+
+Open **Modpack connection** to rescan, **Relink** to select a new instance,
+or **Unlink** to remove the association. Moving to another computer requires
+linking again. No Minecraft files are changed and no mods are installed.
 
 ## Calculation Cache
 
