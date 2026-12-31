@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.0 | 2026-12-31
+
+- Added a read-only CurseForge instance preview for Minecraft, loader,
+  JEI and AE2 versions under Profile.
+
 ## V0.10.1 | 2026-12-31
 
 - Reuse exact ingredient totals when comparing partial routes and defer

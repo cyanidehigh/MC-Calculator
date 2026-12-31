@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.10.1"
+APP_VERSION = "0.11.0"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -423,6 +423,43 @@ def add_craft(plan, recipe, crafts):
         "amount": 0,
     })
     existing["amount"] += crafts
+
+
+def inspect_instance(folder):
+    """Read CurseForge metadata and conventional active mod filenames only."""
+    root = Path(folder)
+    if root.name.lower() == "mods" and not (root / "minecraftinstance.json").is_file():
+        root = root.parent
+    metadata = root / "minecraftinstance.json"
+    if not metadata.is_file() or not (root / "mods").is_dir():
+        raise ValueError("Select a CurseForge instance containing minecraftinstance.json and a mods folder.")
+    try:
+        data = json.loads(metadata.read_text(encoding="utf-8-sig"))
+        game = data["gameVersion"]
+        loader = data["baseModLoader"]["name"]
+        if not all(isinstance(v, str) and v.strip() for v in (game, loader)):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as error:
+        raise ValueError("Cannot identify Minecraft and loader versions in minecraftinstance.json.") from error
+
+    jars = sorted(f.stem for f in (root / "mods").iterdir()
+                  if f.suffix.lower() == ".jar" and f.is_file())
+
+    def versions(pattern):
+        matches = [m[1] for jar in jars if (m := re.fullmatch(pattern, jar, re.I))]
+        if not matches:
+            return "Not detected"
+        return ("Multiple: " if len(matches) > 1 else "") + ", ".join(matches)
+
+    prefix = re.escape(game)
+    target = (game, loader.lower().split("-")[0]) in {
+        ("1.12.2", "forge"), ("1.20.1", "forge"), ("1.21.1", "neoforge")}
+    return {
+        "Instance": root.name, "Folder": str(root), "Minecraft": game, "Loader": loader,
+        "JEI": versions(rf"jei[-_](?:{prefix}[-_])?(?:(?:neo)?forge-|fabric-)?([0-9].*)"),
+        "AE2": versions(r"appliedenergistics2-(?:(?:neo)?forge-|fabric-)?((?:rv|[0-9]).*)"),
+        "Platform": "Planned target" if target else "Outside current targets",
+    }
 
 
 def profile_cache(profile):

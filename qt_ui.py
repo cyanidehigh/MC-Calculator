@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTextEdit, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget, QAbstractItemView, QLayout, QMenu,
+    QVBoxLayout, QWidget, QAbstractItemView, QLayout, QMenu, QFileDialog,
 )
 
 import desktop_app as core
@@ -314,6 +314,35 @@ class CalculatorApp(QMainWindow):
             if p.problems:
                 QMessageBox.warning(self, "Read-only profile", p.name + "\n" + "\n".join(p.problems))
 
+    def preview_modpack(self):
+        folder = QFileDialog.getExistingDirectory(self, "Select CurseForge instance")
+        if not folder:
+            return
+        try:
+            details = core.inspect_instance(folder)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Modpack detection", str(error))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Modpack connection preview")
+        dialog.setMinimumWidth(460)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(label("Detected instance", "heading"))
+        grid = QGridLayout()
+        layout.addLayout(grid)
+        for i, (key, value) in enumerate(details.items()):
+            grid.addWidget(label(key), i, 0, Qt.AlignTop)
+            field = QLabel()
+            field.setTextFormat(Qt.PlainText)
+            field.setText(value)
+            field.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            field.setWordWrap(True)
+            field.setMaximumWidth(450)
+            grid.addWidget(field, i, 1)
+        grid.setColumnStretch(1, 1)
+        layout.addLayout(row(label("Preview only. No link saved."), None, button("Close", dialog.accept)))
+        dialog.exec()
+
     def sidebar(self):
         w, box = panel()
         w.setMinimumWidth(306)
@@ -324,6 +353,7 @@ class CalculatorApp(QMainWindow):
         box.addLayout(row(button("Rename", self.rename), button("Delete", self.remove_profile, "danger"),
                           button("Save", lambda: self.persist(deepcopy(self.profile))),
                           button("Machines", self.machines)))
+        box.addWidget(button("Detect modpack", self.preview_modpack))
         box.addSpacing(8)
         self.count = label("")
         box.addLayout(row(label("Recipes", "heading"), None, self.count))

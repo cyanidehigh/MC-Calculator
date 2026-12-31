@@ -1,4 +1,4 @@
-# MCCalculator V0.10.1
+# MCCalculator V0.11.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -56,6 +56,14 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 - `launch.bat`
 - `profile/`
 - `assets/` if you want the logo
+
+## Modpack Detection
+
+Under Profile, choose **Detect modpack** and select a CurseForge instance
+folder or its mods folder. This optional preview reads Minecraft and loader
+metadata and recognises conventional JEI and AE2 JAR filenames. Renamed
+files may not be recognised. A planned platform is not a compatibility
+guarantee. No link is saved and no mods are installed.
 
 ## Calculation Cache
 
