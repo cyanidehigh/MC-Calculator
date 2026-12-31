@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.3"
+APP_VERSION = "0.11.4"
 CONNECT_JAR = "MCCalculatorConnect-1.20.1-forge-0.1.1.jar"
 CONNECT_SHA256 = "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf"
 LOGO_PATHS = [
@@ -500,9 +500,9 @@ def install_target(folder):
     return mods / CONNECT_JAR
 
 
-def install_connect(folder, target):
-    if install_target(folder) != target:
-        raise ValueError("The linked instance changed. Reopen the connection and try again.")
+def installed_connect(target):
+    if target.exists():
+        return target
     # Check mod IDs too: users and launchers can rename the distributed JAR.
     for jar in target.parent.iterdir():
         if jar.suffix.lower() != ".jar":
@@ -520,7 +520,16 @@ def install_connect(folder, target):
             except zipfile.BadZipFile as error:
                 raise ValueError(f"Cannot check {jar.name}. No changes made.") from error
         if found:
-            raise ValueError(f"Connect already detected: {jar.name}\nNo files were changed.")
+            return jar
+    return None
+
+
+def install_connect(folder, target):
+    if install_target(folder) != target:
+        raise ValueError("The linked instance changed. Reopen the connection and try again.")
+    existing = installed_connect(target)
+    if existing:
+        raise ValueError(f"Connect already detected: {existing.name}\nNo files were changed.")
     source = ROOT / "companion-mods" / CONNECT_JAR
     if not source.is_file():
         raise ValueError(f"Missing bundled installer: companion-mods/{CONNECT_JAR}")

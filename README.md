@@ -1,4 +1,4 @@
-# MCCalculator V0.11.3
+# MCCalculator V0.11.4
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -78,7 +78,9 @@ Connect** below **Modpack connection**. Check the destination and confirm.
 The desktop app verifies the bundled V0.1.1 JAR and copies it into the
 instance's mods folder. Launch Minecraft to load it. This release supports
 Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
-Existing installations are not replaced. Unlinking does not uninstall Connect.
+Install is disabled for unavailable or incompatible links. Connect is checked
+before confirmation and again before copying. Existing installations are not
+replaced. Unlinking does not uninstall Connect.
 
 ## Calculation Cache
 

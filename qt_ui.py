@@ -327,8 +327,17 @@ class CalculatorApp(QMainWindow):
         linked = connection_settings().value(self.connection_key(), "")
         self.connection.setText("Modpack connection" if linked else "Link modpack")
         self.connection.setToolTip(str(linked) if linked else "Select a CurseForge instance")
-        self.install.setEnabled(bool(linked))
-        self.install.setToolTip("Install Connect in the linked instance" if linked else "Link a modpack first")
+        enabled = False
+        hint = "Link a modpack first"
+        if linked:
+            try:
+                core.install_target(linked)
+                enabled = True
+                hint = "Install Connect in the linked instance"
+            except (OSError, ValueError) as error:
+                hint = str(error)
+        self.install.setEnabled(enabled)
+        self.install.setToolTip(hint)
 
     def install_companion(self):
         folder = connection_settings().value(self.connection_key(), "", type=str)
@@ -337,22 +346,28 @@ class CalculatorApp(QMainWindow):
             return
         try:
             target = core.install_target(folder)
-            if target.exists():
-                QMessageBox.information(self, "MCCalculator Connect", f"Already installed:\n{target}")
+            existing = core.installed_connect(target)
+            if existing:
+                QMessageBox.information(self, "MCCalculator Connect", f"Already installed:\n{existing}")
                 return
             answer = QMessageBox.question(self, "Install MCCalculator Connect",
                 f"Close Minecraft before installing.\n\nInstall Connect 0.1.1 here?\n{target}",
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
             if answer != QMessageBox.Yes:
                 return
+            current = connection_settings().value(self.connection_key(), "", type=str)
+            if current != folder:
+                raise ValueError("The modpack link changed. Check the connection and try again.")
             core.install_connect(folder, target)
         except (OSError, ValueError) as error:
+            self.refresh_connection()
             QMessageBox.warning(self, "Connect installation", str(error))
             return
         self.status.setText("Connect 0.1.1 installed")
         QMessageBox.information(self, "MCCalculator Connect", "Installed. Launch Minecraft to load Connect.")
 
     def preview_modpack(self, choose=False):
+        self.refresh_connection()
         settings = connection_settings()
         key = self.connection_key()
         linked = settings.value(key, "", type=str)

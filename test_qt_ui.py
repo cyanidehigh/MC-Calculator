@@ -78,8 +78,8 @@ class DesktopTests(unittest.TestCase):
         with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Cancel):
             w.install.click()
         self.assertEqual(list(mods.iterdir()), [])
-        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Yes), \
-                patch.object(ui.QMessageBox, "information"), patch.object(ui.QMessageBox, "warning") as warn:
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Yes) as confirm, \
+                patch.object(ui.QMessageBox, "information") as info, patch.object(ui.QMessageBox, "warning") as warn:
             w.install.click()
             target = mods / core.CONNECT_JAR
             self.assertEqual(target.read_bytes(), (core.ROOT / "companion-mods" / core.CONNECT_JAR).read_bytes())
@@ -87,11 +87,20 @@ class DesktopTests(unittest.TestCase):
             warn.assert_not_called()
             renamed = target.rename(mods / "renamed.jar")
             w.install.click()
-            warn.assert_called_once()
+            warn.assert_not_called()
+            confirm.assert_called_once()
+            self.assertIn("renamed.jar", info.call_args.args[2])
+            with self.assertRaises(ValueError):
+                core.install_connect(folder, target)
             self.assertEqual(list(mods.iterdir()), [renamed])
             meta.write_text('{"gameVersion":"1.20.1","baseModLoader":{"name":"neoforge-47.4.29"}}')
             with self.assertRaises(ValueError):
                 core.install_target(folder)
+            w.refresh_connection()
+            self.assertFalse(w.install.isEnabled())
+            meta.unlink()
+            w.refresh_connection()
+            self.assertFalse(w.install.isEnabled())
 
     def test_profile_connections(self):
         w = self.w
