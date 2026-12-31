@@ -8,6 +8,13 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.12.0 | 2026-12-31
+
+- Bundle Connect V0.4.0. Save explicitly approved Remote recipes to the
+  active linked profile over a local connection. Show connection status,
+  reject duplicates, protect desktop drafts and refresh the recipe list.
+  No offline queue or automatic replay.
+
 ## V0.11.7 | 2026-12-31
 
 - Bundle Connect V0.3.0 with independently scrolling Remote grids, manual

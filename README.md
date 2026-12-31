@@ -1,4 +1,4 @@
-# MCCalculator V0.11.7
+# MCCalculator V0.12.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -52,6 +52,7 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 - `desktop_app.py`
 - `plan_cache.py`
 - `qt_ui.py`
+- `tether.py`
 - `requirements.txt`
 - `launch.bat`
 - `profile/`
@@ -75,7 +76,7 @@ linking again. Linking alone does not change any Minecraft files.
 
 Close Minecraft, select the linked profile and click **Install** below
 **Modpack connection**. Check the destination and confirm.
-The desktop app verifies the bundled V0.3.0 JAR and copies it into the
+The desktop app verifies the bundled V0.4.0 JAR and copies it into the
 instance's mods folder. Launch Minecraft to load it. This release supports
 Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
 Install is disabled for unavailable or incompatible links. Connect is checked
@@ -89,16 +90,29 @@ profile link. Both require confirmation and keep the previous JAR in a
 separate `MCCalc-backup-*` folder in the instance root. Unknown builds and
 duplicate installations must be resolved manually.
 
-## Remote Recipe Preview
+## Live Recipe Transfer
+
+Run the desktop app and Minecraft under the same local user account.
+Select the profile linked to the running instance. The desktop shows
+**Connect: live** after the client checks in. The Remote shows the active
+profile. Discovery uses a temporary session record under `~/.mccalculator/`
+and a loopback-only socket. Only use trusted local applications and mods.
 
 With JEI installed, open the MCCalc Remote and use JEI's transfer (+) button
 on a recipe. Scroll the output and input grids independently. Select a slot
 to edit its quantity and output chance or reusable flag. Use the arrows
 beside the ingredient name to switch alternatives. Enter the machine manually
 or cycle JEI suggestions. Chances default to 100% and must be set manually.
-Approve remembers one recipe in this player session, including Desired route
-and Base material. Cancel discards edits. Clear forgets the approved recipe.
-No items move and nothing is written to desktop profiles.
+**Approve & Save** sends a single recipe, including Desired route and Base
+material, to the active linked profile. For multiple outputs, select one
+output and use **Save selected**. Each save includes the full inputs; this
+does not model shared byproducts. Items are matched by display name and unit,
+not registry ID or NBT. Check for variants with identical names.
+
+The desktop rejects duplicates and protects unsaved drafts. Close any open
+desktop dialog and save or clear edits before trying again. Offline saves
+are disabled. No queue or automatic retries: if a reply is lost, check the
+profile before approving again. Clear only clears the Remote draft.
 
 Build from the companion directory with Java 17 and PowerShell:
 `./build.ps1 -Libraries <launcher-libraries-folder> -Jei <JEI-jar-path>`.

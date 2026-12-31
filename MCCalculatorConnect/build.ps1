@@ -6,8 +6,9 @@ $jars = Get-ChildItem -LiteralPath $Libraries -Recurse -Filter *.jar |
 $classes = Join-Path $PSScriptRoot ('build/classes-' + [guid]::NewGuid())
 New-Item -ItemType Directory -Force -Path $classes | Out-Null
 $sources = Get-ChildItem "$PSScriptRoot/src/main/java/mccalculatorconnect/*.java"
-$cp = (@($Jei) + $jars.FullName) -join [IO.Path]::PathSeparator
+$gson = Get-ChildItem -LiteralPath $Libraries -Recurse -Filter gson-2.10.1.jar | Select-Object -First 1
+$cp = (@($Jei, $gson.FullName) + $jars.FullName) -join [IO.Path]::PathSeparator
 javac --release 17 -proc:none -cp $cp -d $classes $sources.FullName
 if ($LASTEXITCODE) { throw 'Compilation failed' }
-jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.3.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
+jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.4.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
 if ($LASTEXITCODE) { throw 'Packaging failed' }

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 import desktop_app as core
+import tether
 
 GOLD, GREEN, RED = "#e9a323", "#68c47c", "#f06464"
 CYAN, BLUE, ORANGE = "#63cecf", "#83baff", "#ffac65"
@@ -298,10 +299,12 @@ class CalculatorApp(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(12, 8, 12, 12)
         self.status = label("")
+        self.live = label("")
+        self.tether = tether.Tether(self)
         self.clear_cache = button("Clear cache", self.clear_profile_cache)
         self.clear_cache.setToolTip("Remove saved calculations for the active profile")
         root.addLayout(row(label("MCCalculator", "brand"), label("  Production Chain Calculator"), self.clear_cache,
-                           None, self.status, label(f"   V{core.APP_VERSION}", "sub")))
+                           None, self.live, self.status, label(f"   V{core.APP_VERSION}", "sub")))
         split = QSplitter()
         root.addWidget(split)
         main = QSplitter(Qt.Vertical)
@@ -323,6 +326,11 @@ class CalculatorApp(QMainWindow):
     def connection_key(self):
         return "instances/" + core.digest(self.profile.id)
 
+    def can_receive(self, path):
+        folder = connection_settings().value(self.connection_key(), "", type=str)
+        return (folder and tether.endpoint(folder) == path and not self.profile.problems
+                and not QApplication.activeModalWidget() and self.recipe_state() == self.saved_form)
+
     def refresh_connection(self):
         linked = connection_settings().value(self.connection_key(), "")
         self.connection.setText("Modpack connection" if linked else "Link modpack")
@@ -339,6 +347,7 @@ class CalculatorApp(QMainWindow):
         for control in (self.install, self.update_connect, self.uninstall):
             control.setEnabled(enabled)
             control.setToolTip(hint)
+        self.tether.bind(linked if enabled else None)
 
     def install_companion(self, action="Install"):
         folder = connection_settings().value(self.connection_key(), "", type=str)
@@ -1218,6 +1227,7 @@ class CalculatorApp(QMainWindow):
             return
         if self.future:
             self.cancel.set()
+        self.tether.stop()
         super().closeEvent(event)
 
     def finish(self):

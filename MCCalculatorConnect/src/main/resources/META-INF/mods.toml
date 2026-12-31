@@ -4,9 +4,9 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="mccalculatorconnect"
-version="0.3.0"
+version="0.4.0"
 displayName="MCCalculator Connect"
-description="Capture and configure JEI recipes in the MCCalc Remote. AE Bridge integration pending."
+description="Capture JEI recipes and save them to a live linked MCCalculator profile."
 
 [[dependencies.mccalculatorconnect]]
 modId="forge"

@@ -24,12 +24,16 @@ class DesktopTests(unittest.TestCase):
         swap.start()
         self.addCleanup(swap.stop)
         self.settings_path = str(Path(folder.name) / "connections.ini")
+        home = patch.object(Path, "home", return_value=Path(folder.name))
+        home.start()
+        self.addCleanup(home.stop)
         settings = patch.object(ui, "connection_settings", lambda: ui.QSettings(
             self.settings_path, ui.QSettings.IniFormat))
         settings.start()
         self.addCleanup(settings.stop)
         self.w = ui.CalculatorApp()
         self.addCleanup(self.w.deleteLater)
+        self.addCleanup(self.w.tether.stop)
         self.w.show()
         self.app.processEvents()
 
@@ -61,6 +65,66 @@ class DesktopTests(unittest.TestCase):
         with patch.object(w, "show_duplicate"):
             self.assertFalse(w.save_recipe())
         self.assertEqual([r.machine for r in w.profile.recipes], ["Press", "Assembler"])
+
+    def test_live_link(self):
+        import socket
+        import json
+        import time
+        w = self.w
+        folder = Path(self.settings_path).parent / "Live pack"
+        (folder / "mods").mkdir(parents=True)
+        (folder / "minecraftinstance.json").write_text(
+            '{"gameVersion":"1.20.1","baseModLoader":{"name":"forge-47.4.29"}}')
+        w.persist(core.Profile("live", "Live"), new=True)
+        settings = ui.connection_settings()
+        settings.setValue(w.connection_key(), str(folder))
+        settings.sync()
+        w.refresh_connection()
+        link = w.tether
+        path = link.path
+        session = json.loads(path.read_bytes())
+        recipe = dict(output=dict(item="Panel", amount=3, unit="item"), machine="Press",
+                      preferred=True, base=False, chance=50,
+                      inputs=[dict(item="Water", amount=250, unit="mB", consumed=True)])
+
+        def send(action, token=session["token"]):
+            msg = dict(protocol=1, token=token, action=action, recipe=recipe)
+            with socket.create_connection(("127.0.0.1", link.server.serverPort()), timeout=1) as s:
+                s.sendall((json.dumps(msg) + "\n").encode())
+                s.settimeout(.01)
+                start = time.monotonic()
+                while time.monotonic() - start < 2:
+                    self.app.processEvents()
+                    try:
+                        data = s.recv(4096)
+                        return json.loads(data)["result"] if data else None
+                    except socket.timeout:
+                        pass
+                self.fail("No tether response")
+
+        self.assertIsNone(send("ping", "wrong"))
+        self.assertEqual(send("save"), "Offline. Approve again")
+        self.assertEqual(send("ping"), "live")
+        w.output.setEditText("Draft")
+        self.assertIn("busy", send("save"))
+        self.assertEqual(w.output.currentText(), "Draft")
+        w.load_recipe()
+        recipe["chance"] = 101
+        self.assertEqual(send("save"), "Invalid recipe")
+        recipe["chance"] = 50
+        self.assertEqual(send("save"), "Saved")
+        self.assertEqual(send("save"), "Recipe already exists")
+        self.assertEqual(len(w.profile.recipes), 1)
+        self.assertEqual(w.tree.topLevelItemCount(), 1)
+        link.last -= 10
+        self.assertEqual(send("save"), "Offline. Approve again")
+        w.refresh_connection()
+        self.assertIsNone(send("save"))
+        self.assertEqual(send("ping", link.token), "live")
+        self.assertEqual(len(w.profile.recipes), 1)
+        w.load_profile(0)
+        self.assertFalse(path.exists())
+        self.assertFalse(link.server.isListening())
 
     def test_install_companion(self):
         w = self.w

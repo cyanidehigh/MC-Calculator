@@ -20,16 +20,12 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
     private Button kept, preferred, base, previous, next;
     private boolean loading;
     private int x, y;
-    private static RemoteMenu approved;
-    private static java.lang.ref.WeakReference<Player> owner = new java.lang.ref.WeakReference<>(null);
+    private Button save;
+    private LiveLink.Session displayed;
+    private java.util.concurrent.CompletableFuture<String> transfer;
 
     static void open(Player player) {
-        if (owner.get() != player) {
-            owner = new java.lang.ref.WeakReference<>(player);
-            approved = null;
-        }
-        var menu = approved == null ? new RemoteMenu() : approved.snapshot();
-        Minecraft.m_91087_().m_91152_(new RemoteScreen(menu, player));
+        Minecraft.m_91087_().m_91152_(new RemoteScreen(new RemoteMenu(), player));
     }
 
     private RemoteScreen(RemoteMenu menu, Player player) {
@@ -75,14 +71,14 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
         kept = button("", 110, 154, 114, () -> { draft.selected.kept ^= true; changed(); });
         preferred = button("", 8, 176, 106, () -> { draft.preferred ^= true; changed(); });
         base = button("", 118, 176, 106, () -> { draft.base ^= true; changed(); });
-        button("Clear", 8, 200, 61, () -> {
-            approved = null;
+        button("Clear", 8, 200, 48, () -> {
             draft.capture(List.of(), List.of());
             machine.m_94144_("");
             select(null);
         });
-        button("Cancel", 74, 200, 67, this::m_7379_);
-        button("Approve", 146, 200, 78, this::approve);
+        button("Close", 60, 200, 48, this::m_7379_);
+        save = button("Approve & Save", 112, 200, 112, this::approve);
+        save.f_93623_ = false;
         select(draft.selected);
     }
 
@@ -130,6 +126,10 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
     }
 
     private void approve() {
+        if (transfer != null || displayed == null || !displayed.equals(LiveLink.live())) {
+            draft.notice = "Link changed. Approve again";
+            return;
+        }
         if (draft.outputs.isEmpty() || draft.machine.isBlank()) {
             draft.notice = draft.outputs.isEmpty() ? "Capture a recipe first" : "Enter a machine";
             return;
@@ -145,9 +145,13 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
                 }
             }
         }
-        approved = draft.snapshot();
-        draft.approved = true;
-        draft.notice = "";
+        Entry output = draft.outputs.size() == 1 ? draft.outputs.get(0) : draft.selected;
+        if (output == null || !output.output()) {
+            draft.notice = "Select one output to save";
+            return;
+        }
+        draft.notice = "Saving...";
+        transfer = LiveLink.save(displayed, draft.payload(output));
     }
 
     private List<Entry> entries(int top) { return top == OUT ? draft.outputs : draft.inputs; }
@@ -181,6 +185,7 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
 
     // Don't treat typed letters (notably the inventory key) as container shortcuts.
     @Override public boolean m_7933_(int key, int scan, int mods) {
+        if (transfer != null) return true;
         for (var box : List.of(machine, qty, chance)) {
             if (box.m_93696_()) {
                 if (key == 256 || key == 257) m_7522_(null);
@@ -192,6 +197,7 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
     }
 
     @Override public boolean m_6375_(double mx, double my, int key) {
+        if (transfer != null) return true;
         Entry e = hovered(mx, my);
         if (e == null) return super.m_6375_(mx, my, key);
         draft.notice = "";
@@ -240,7 +246,8 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
         gui.m_280509_(x, y, x + 232, y + 226, 0xff866c42);
         gui.m_280509_(x + 1, y + 1, x + 231, y + 225, 0xff17181b);
         text(gui, "MCCalc Remote", 9, 6, GOLD);
-        text(gui, draft.approved ? "Approved" : "Draft", 164, 6, LIGHT);
+        String status = displayed == null ? "Offline" : "Live: " + displayed.profile();
+        text(gui, f_96547_.m_92834_(status, 132), 93, 6, displayed == null ? LIGHT : 0xff83e7a6);
         drawGrid(gui, OUT, hovered(mx, my));
         drawGrid(gui, IN, hovered(mx, my));
         text(gui, "Process", 5, 70, LIGHT);
@@ -256,10 +263,19 @@ final class RemoteScreen extends AbstractContainerScreen<RemoteMenu> {
             }
         }
         boolean error = !draft.notice.isEmpty();
-        text(gui, f_96547_.m_92834_(error ? draft.notice : line, 174), 29, 139, error ? 0xffff8888 : LIGHT);
+        text(gui, f_96547_.m_92834_(error ? draft.notice : line, 174), 29, 139,
+             draft.approved ? 0xff83e7a6 : error ? GOLD : LIGHT);
     }
 
     @Override public void m_88315_(GuiGraphics gui, int mx, int my, float delta) {
+        if (transfer != null && transfer.isDone()) {
+            draft.notice = transfer.join();
+            draft.approved = draft.notice.equals("Saved");
+            transfer = null;
+        }
+        displayed = LiveLink.live();
+        save.f_93623_ = displayed != null && transfer == null && !draft.approved;
+        save.m_93666_(Component.m_237113_(draft.outputs.size() > 1 ? "Save selected" : "Approve & Save"));
         m_280273_(gui);
         super.m_88315_(gui, mx, my, delta);
         Entry e = hovered(mx, my);

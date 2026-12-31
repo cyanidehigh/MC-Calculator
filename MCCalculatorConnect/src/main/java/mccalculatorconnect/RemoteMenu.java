@@ -1,6 +1,7 @@
 package mccalculatorconnect;
 
 import java.util.*;
+import com.google.gson.*;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
@@ -37,6 +38,15 @@ public final class RemoteMenu extends AbstractContainerMenu {
 
         Part part() { return group.choices().get(choice); }
         boolean output() { return group.role().equals("OUTPUT"); }
+
+        JsonObject payload() {
+            JsonObject row = new JsonObject();
+            row.addProperty("item", part().name());
+            row.addProperty("unit", part().unit().isBlank() ? "item" : "mB");
+            row.addProperty("amount", Long.parseLong(quantity));
+            row.addProperty("consumed", !kept);
+            return row;
+        }
 
         void cycle(int delta) {
             boolean original = quantity.equals(Long.toString(part().count() * group.slots()));
@@ -87,17 +97,17 @@ public final class RemoteMenu extends AbstractContainerMenu {
         notice = "";
     }
 
-    RemoteMenu snapshot() {
-        RemoteMenu copy = new RemoteMenu();
-        for (Entry e : outputs) copy.outputs.add(new Entry(e));
-        for (Entry e : inputs) copy.inputs.add(new Entry(e));
-        copy.selected = copy.outputs.get(0);
-        copy.machines = machines;
-        copy.machine = machine;
-        copy.preferred = preferred;
-        copy.base = base;
-        copy.approved = true;
-        return copy;
+    JsonObject payload(Entry output) {
+        JsonObject recipe = new JsonObject();
+        recipe.add("output", output.payload());
+        recipe.addProperty("chance", new java.math.BigDecimal(output.chance));
+        recipe.addProperty("machine", machine.strip());
+        recipe.addProperty("preferred", preferred);
+        recipe.addProperty("base", base);
+        JsonArray parts = new JsonArray();
+        for (Entry e : inputs) parts.add(e.payload());
+        recipe.add("inputs", parts);
+        return recipe;
     }
 
     @Override public ItemStack m_7648_(Player player, int slot) { return ItemStack.f_41583_; }
