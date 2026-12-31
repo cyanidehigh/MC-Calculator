@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.1"
+APP_VERSION = "0.11.2"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -197,6 +197,24 @@ class Profile:
 
 def material_key(item, unit="item"):
     return f"{item.lower()}::{unit_kind(unit)}"
+
+
+def recipe_signature(recipe):
+    totals = {}
+    for part in recipe.inputs:
+        unit = part.get("unit", "item")
+        key = (material_key(part["item"].strip(), unit), part.get("consumed", True))
+        totals[key] = totals.get(key, 0) + to_base_amount(part["amount"], unit)
+    return (material_key(recipe.output.strip(), recipe.output_unit),
+            recipe.output_base_amount(), recipe.machine.strip().lower(),
+            100 if recipe.chance is None else recipe.chance, totals)
+
+
+def duplicate_recipe(recipes, candidate):
+    signature = recipe_signature(candidate)
+    return next((r for r in recipes if r.id != candidate.id
+                 and r.output.strip().lower() == candidate.output.strip().lower()
+                 and recipe_signature(r) == signature), None)
 
 
 def material_label(key):

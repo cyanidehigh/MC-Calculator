@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.2 | 2026-12-31
+
+- Prevent duplicate recipe saves within a profile, including edits that would
+  duplicate another route. Inspect the saved recipe without losing the draft.
+
 ## V0.11.1 | 2026-12-31
 
 - Remember a local CurseForge instance per profile. Reopen the connection

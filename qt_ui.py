@@ -789,6 +789,27 @@ class CalculatorApp(QMainWindow):
         if self.persist(p) and recipe_id == self.edit_id:
             self.load_recipe()
 
+    def show_duplicate(self, existing):
+        message = QMessageBox(self)
+        message.setWindowTitle("Recipe already exists")
+        message.setTextFormat(Qt.PlainText)
+        message.setText(f"This recipe for {existing.output} already exists in {self.profile.name}.")
+        message.setInformativeText("Nothing was saved. Your draft is unchanged.")
+        view = message.addButton("View existing", QMessageBox.ActionRole)
+        message.setDefaultButton(message.addButton(QMessageBox.Cancel))
+        message.exec()
+        if message.clickedButton() == view:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Saved recipe")
+            layout = QVBoxLayout(dialog)
+            details = QTextEdit()
+            details.setReadOnly(True)
+            details.setPlainText(existing.label())
+            layout.addWidget(details)
+            layout.addLayout(row(None, button("Close", dialog.accept)))
+            dialog.resize(480, 300)
+            dialog.exec()
+
     def save_recipe(self):
         try:
             name = self.output.currentText().strip()
@@ -810,6 +831,10 @@ class CalculatorApp(QMainWindow):
                             self.out_unit.currentText(), self.machine.currentText().strip(), parts, chance)
         except ValueError as error:
             QMessageBox.warning(self, "Recipe", str(error))
+            return False
+        existing = core.duplicate_recipe(self.profile.recipes, r)
+        if existing is not None:
+            self.show_duplicate(existing)
             return False
         p = deepcopy(self.profile)
         if self.edit_id:

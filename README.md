@@ -1,4 +1,4 @@
-# MCCalculator V0.11.1
+# MCCalculator V0.11.2
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -165,6 +165,13 @@ it for materials, route comparisons and timing. This assumes independent
 attempts at a fixed rate. Actual results may vary; this is not a guarantee.
 
 ## Recipes
+
+Saving checks the active profile for a matching output, batch size, machine,
+chance and ingredient totals. Ingredient order, repeated rows, capitalisation
+and equivalent fluid units do not create new routes. Guaranteed output matches
+100% chance. Consumed and reusable amounts are counted separately.
+Choose **View existing** to inspect a match without losing your draft.
+Existing duplicates are not removed automatically.
 
 Each recipe has:
 

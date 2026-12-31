@@ -33,6 +33,35 @@ class DesktopTests(unittest.TestCase):
         self.w.show()
         self.app.processEvents()
 
+    def test_duplicate_save_preserves_draft_and_other_routes(self):
+        w = self.w
+        w.output.setEditText("Bone")
+        w.machine.setEditText("Press")
+        w.inputs[0][1].setEditText("Dust")
+        self.assertTrue(w.save_recipe())
+        first = w.profile.recipes[0]
+        w.load_recipe(first)
+        self.assertTrue(w.save_recipe())
+        w.load_recipe()
+        w.output.setEditText("Bone")
+        w.machine.setEditText("Press")
+        w.inputs[0][1].setEditText("Dust")
+        w.preferred.setChecked(True)
+        draft = w.recipe_state()
+        with patch.object(w, "show_duplicate") as warning, patch.object(w, "persist") as save:
+            self.assertFalse(w.save_recipe())
+            warning.assert_called_once_with(first)
+            save.assert_not_called()
+        self.assertEqual(w.recipe_state(), draft)
+        self.assertFalse(w.profile.preferred_routes)
+        w.machine.setEditText("Assembler")
+        self.assertTrue(w.save_recipe())
+        w.load_recipe(w.profile.recipes[1])
+        w.machine.setEditText("Press")
+        with patch.object(w, "show_duplicate"):
+            self.assertFalse(w.save_recipe())
+        self.assertEqual([r.machine for r in w.profile.recipes], ["Press", "Assembler"])
+
     def test_profile_connections(self):
         w = self.w
         folder = Path(self.settings_path).parent / "Minecraft"
