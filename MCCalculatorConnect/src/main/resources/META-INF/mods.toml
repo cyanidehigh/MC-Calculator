@@ -1,0 +1,23 @@
+modLoader="javafml"
+loaderVersion="[47,48)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="mccalculatorconnect"
+version="0.1.1"
+displayName="MCCalculator Connect"
+description="Interaction test for the MCCalc Remote and MCCalc AE Bridge."
+
+[[dependencies.mccalculatorconnect]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.29,48)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.mccalculatorconnect]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="BOTH"
