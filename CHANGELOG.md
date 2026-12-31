@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.5 | 2026-12-31
+
+- Added Update and Uninstall beside Install for linked Forge instances.
+  Keep a backup of the old Connect JAR and restore it if installation fails.
+
 ## V0.11.4 | 2026-12-31
 
 - Disable installation for missing or unsupported instances and check for

@@ -333,38 +333,61 @@ class CalculatorApp(QMainWindow):
             try:
                 core.install_target(linked)
                 enabled = True
-                hint = "Install Connect in the linked instance"
+                hint = "Manage MCCalculator Connect in the linked instance"
             except (OSError, ValueError) as error:
                 hint = str(error)
-        self.install.setEnabled(enabled)
-        self.install.setToolTip(hint)
+        for control in (self.install, self.update_connect, self.uninstall):
+            control.setEnabled(enabled)
+            control.setToolTip(hint)
 
-    def install_companion(self):
+    def install_companion(self, action="Install"):
         folder = connection_settings().value(self.connection_key(), "", type=str)
         if not folder:
             self.refresh_connection()
             return
         try:
             target = core.install_target(folder)
-            existing = core.installed_connect(target)
-            if existing:
-                QMessageBox.information(self, "MCCalculator Connect", f"Already installed:\n{existing}")
-                return
-            answer = QMessageBox.question(self, "Install MCCalculator Connect",
-                f"Close Minecraft before installing.\n\nInstall Connect 0.1.1 here?\n{target}",
+            title = "MCCalculator Connect"
+            if action == "Install":
+                existing = core.installed_connect(target)
+                if existing:
+                    QMessageBox.information(self, title, f"Already installed:\n{existing}")
+                    return
+                prompt = f"Install Connect {core.CONNECT_VERSION} here?\n{target}"
+            else:
+                snapshot = core.connect_snapshot(target)
+                if not snapshot:
+                    QMessageBox.information(self, title, "Connect is not installed. Choose Install first.")
+                    return
+                jar, version, _ = snapshot
+                if action == "Update" and not core.can_update(version):
+                    QMessageBox.information(self, title, f"Connect {version} is up to date.")
+                    return
+                change = f" to {core.CONNECT_VERSION}" if action == "Update" else ""
+                prompt = (f"{action} Connect {version}{change}?\n{jar}\n\n"
+                          "The previous JAR will be backed up outside mods.")
+            answer = QMessageBox.question(self, f"{action} {title}",
+                f"Close Minecraft before continuing.\n\n{prompt}",
                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
             if answer != QMessageBox.Yes:
                 return
             current = connection_settings().value(self.connection_key(), "", type=str)
             if current != folder:
                 raise ValueError("The modpack link changed. Check the connection and try again.")
-            core.install_connect(folder, target)
+            if action == "Install":
+                core.install_connect(folder, target)
+                result = f"Connect {core.CONNECT_VERSION} installed"
+                detail = "Launch Minecraft to load Connect."
+            else:
+                backup = core.manage_connect(folder, target, snapshot, action)
+                result = "Connect updated" if action == "Update" else "Connect uninstalled"
+                detail = f"Previous JAR saved at:\n{backup}"
         except (OSError, ValueError) as error:
             self.refresh_connection()
             QMessageBox.warning(self, "Connect installation", str(error))
             return
-        self.status.setText("Connect 0.1.1 installed")
-        QMessageBox.information(self, "MCCalculator Connect", "Installed. Launch Minecraft to load Connect.")
+        self.status.setText(result)
+        QMessageBox.information(self, title, f"{result}.\n{detail}")
 
     def preview_modpack(self, choose=False):
         self.refresh_connection()
@@ -446,8 +469,10 @@ class CalculatorApp(QMainWindow):
                           button("Machines", self.machines)))
         self.connection = button("Link modpack", lambda: self.preview_modpack())
         box.addWidget(self.connection)
-        self.install = button("Install MCCalculator Connect", self.install_companion)
-        box.addWidget(self.install)
+        self.install = button("Install", self.install_companion)
+        self.update_connect = button("Update", lambda: self.install_companion("Update"))
+        self.uninstall = button("Uninstall", lambda: self.install_companion("Uninstall"), "danger")
+        box.addLayout(row(self.install, self.update_connect, self.uninstall))
         box.addSpacing(8)
         self.count = label("")
         box.addLayout(row(label("Recipes", "heading"), None, self.count))

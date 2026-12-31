@@ -22,8 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.4"
-CONNECT_JAR = "MCCalculatorConnect-1.20.1-forge-0.1.1.jar"
+APP_VERSION = "0.11.5"
+CONNECT_VERSION = "0.1.1"
+CONNECT_JAR = f"MCCalculatorConnect-1.20.1-forge-{CONNECT_VERSION}.jar"
 CONNECT_SHA256 = "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
@@ -492,7 +493,7 @@ def install_target(folder):
     loader = re.fullmatch(r"forge-47\.(\d+)\.(\d+)", details["Loader"], re.I)
     if (details["Minecraft"] != "1.20.1" or not loader
             or tuple(map(int, loader.groups())) < (4, 29)):
-        raise ValueError("Connect 0.1.1 requires Minecraft 1.20.1 and Forge 47.4.29 or later in the 47 series.")
+        raise ValueError(f"Connect {CONNECT_VERSION} requires Minecraft 1.20.1 and Forge 47.4.29 or later in the 47 series.")
     root = Path(details["Folder"]).resolve()
     mods = root / "mods"
     if mods.resolve() != mods:
@@ -501,8 +502,7 @@ def install_target(folder):
 
 
 def installed_connect(target):
-    if target.exists():
-        return target
+    existing = None
     # Check mod IDs too: users and launchers can rename the distributed JAR.
     for jar in target.parent.iterdir():
         if jar.suffix.lower() != ".jar":
@@ -520,8 +520,68 @@ def installed_connect(target):
             except zipfile.BadZipFile as error:
                 raise ValueError(f"Cannot check {jar.name}. No changes made.") from error
         if found:
-            return jar
-    return None
+            if existing:
+                raise ValueError("Multiple Connect JARs detected. Resolve these manually before continuing.")
+            existing = jar
+    return existing
+
+
+def connect_snapshot(target):
+    jar = installed_connect(target)
+    if jar is None:
+        return None
+    if jar.is_symlink() or not jar.is_file():
+        raise ValueError("Cannot manage a linked or invalid Connect file.")
+    checksum = hashlib.sha256(jar.read_bytes()).hexdigest()
+    # Only manage known releases. A filename alone cannot authorise removal.
+    known = {
+        "f43d0d25844314b78f45ae9fc951dd0529917a9d7382f8fa29fae39b87fa2cf4": "0.1.0",
+        "d7730b4815446951e3e63042778eea888536671112afa2b9f36f93e81c675243": "0.1.1",
+        "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf": "0.1.1",
+        CONNECT_SHA256: CONNECT_VERSION,
+    }
+    if checksum not in known:
+        raise ValueError(f"Unrecognised Connect build: {jar.name}. Manage this file manually.")
+    return jar, known[checksum], checksum
+
+
+def bundled_connect():
+    source = ROOT / "companion-mods" / CONNECT_JAR
+    if not source.is_file():
+        raise ValueError(f"Missing bundled installer: companion-mods/{CONNECT_JAR}")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CONNECT_SHA256:
+        raise ValueError("The bundled Connect JAR failed verification. No files were changed.")
+    return data
+
+
+def manage_connect(folder, target, snapshot, action):
+    if action not in ("Update", "Uninstall") or not snapshot:
+        raise ValueError("Select an installed Connect release.")
+    if install_target(folder) != target or connect_snapshot(target) != snapshot:
+        raise ValueError("The installation changed. Check the linked instance and try again.")
+    old, version, checksum = snapshot
+    if action == "Update":
+        if not can_update(version):
+            raise ValueError("No newer bundled release is available.")
+        bundled_connect()
+    backup = Path(tempfile.mkdtemp(prefix="MCCalc-backup-", dir=target.parent.parent)) / old.name
+    old.rename(backup)
+    try:
+        if hashlib.sha256(backup.read_bytes()).hexdigest() != checksum:
+            raise ValueError("The installed file changed.")
+        if action == "Update":
+            install_connect(folder, target)
+    except Exception:
+        if old.exists():
+            raise ValueError(f"Cannot restore automatically. Backup: {backup}")
+        backup.rename(old)
+        raise
+    return backup
+
+
+def can_update(version):
+    return tuple(map(int, version.split("."))) < tuple(map(int, CONNECT_VERSION.split(".")))
 
 
 def install_connect(folder, target):
@@ -530,12 +590,7 @@ def install_connect(folder, target):
     existing = installed_connect(target)
     if existing:
         raise ValueError(f"Connect already detected: {existing.name}\nNo files were changed.")
-    source = ROOT / "companion-mods" / CONNECT_JAR
-    if not source.is_file():
-        raise ValueError(f"Missing bundled installer: companion-mods/{CONNECT_JAR}")
-    data = source.read_bytes()
-    if hashlib.sha256(data).hexdigest() != CONNECT_SHA256:
-        raise ValueError("The bundled Connect JAR failed verification. No files were changed.")
+    data = bundled_connect()
     # Publish only a complete file, without replacing an existing destination.
     with tempfile.TemporaryDirectory(dir=target.parent) as stage:
         pending = Path(stage) / "connect.pending"

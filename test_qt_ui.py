@@ -65,6 +65,8 @@ class DesktopTests(unittest.TestCase):
     def test_install_companion(self):
         w = self.w
         self.assertFalse(w.install.isEnabled())
+        self.assertFalse(w.update_connect.isEnabled())
+        self.assertFalse(w.uninstall.isEnabled())
         folder = Path(self.settings_path).parent / "Test pack"
         mods = folder / "mods"
         mods.mkdir(parents=True)
@@ -93,6 +95,17 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.install_connect(folder, target)
             self.assertEqual(list(mods.iterdir()), [renamed])
+            w.update_connect.click()
+            self.assertIn("up to date", info.call_args.args[2])
+            confirm.assert_called_once()
+            confirm.return_value = ui.QMessageBox.Cancel
+            w.uninstall.click()
+            self.assertTrue(renamed.exists())
+            confirm.return_value = ui.QMessageBox.Yes
+            w.uninstall.click()
+            self.assertFalse(renamed.exists())
+            self.assertEqual(len(list(folder.glob("MCCalc-backup-*/*.jar"))), 1)
+            self.assertEqual(settings.value(w.connection_key()), str(folder))
             meta.write_text('{"gameVersion":"1.20.1","baseModLoader":{"name":"neoforge-47.4.29"}}')
             with self.assertRaises(ValueError):
                 core.install_target(folder)
