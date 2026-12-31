@@ -62,6 +62,37 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(w.save_recipe())
         self.assertEqual([r.machine for r in w.profile.recipes], ["Press", "Assembler"])
 
+    def test_install_companion(self):
+        w = self.w
+        self.assertFalse(w.install.isEnabled())
+        folder = Path(self.settings_path).parent / "Test pack"
+        mods = folder / "mods"
+        mods.mkdir(parents=True)
+        meta = folder / "minecraftinstance.json"
+        meta.write_text('{"gameVersion":"1.20.1","baseModLoader":{"name":"forge-47.4.29"}}')
+        settings = ui.connection_settings()
+        settings.setValue(w.connection_key(), str(folder))
+        settings.sync()
+        w.refresh_connection()
+        self.assertTrue(w.install.isEnabled())
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Cancel):
+            w.install.click()
+        self.assertEqual(list(mods.iterdir()), [])
+        with patch.object(ui.QMessageBox, "question", return_value=ui.QMessageBox.Yes), \
+                patch.object(ui.QMessageBox, "information"), patch.object(ui.QMessageBox, "warning") as warn:
+            w.install.click()
+            target = mods / core.CONNECT_JAR
+            self.assertEqual(target.read_bytes(), (core.ROOT / "companion-mods" / core.CONNECT_JAR).read_bytes())
+            w.install.click()
+            warn.assert_not_called()
+            renamed = target.rename(mods / "renamed.jar")
+            w.install.click()
+            warn.assert_called_once()
+            self.assertEqual(list(mods.iterdir()), [renamed])
+            meta.write_text('{"gameVersion":"1.20.1","baseModLoader":{"name":"neoforge-47.4.29"}}')
+            with self.assertRaises(ValueError):
+                core.install_target(folder)
+
     def test_profile_connections(self):
         w = self.w
         folder = Path(self.settings_path).parent / "Minecraft"

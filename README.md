@@ -1,4 +1,4 @@
-# MCCalculator V0.11.2
+# MCCalculator V0.11.3
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -55,6 +55,7 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 - `requirements.txt`
 - `launch.bat`
 - `profile/`
+- `companion-mods/` for optional offline installation
 - `assets/` if you want the logo
 
 ## Modpack Detection
@@ -68,7 +69,16 @@ The path stays in local user settings, outside the portable profile.
 
 Open **Modpack connection** to rescan, **Relink** to select a new instance,
 or **Unlink** to remove the association. Moving to another computer requires
-linking again. No Minecraft files are changed and no mods are installed.
+linking again. Linking alone does not change any Minecraft files.
+
+## Installing Connect
+
+Close Minecraft, select the linked profile and click **Install MCCalculator
+Connect** below **Modpack connection**. Check the destination and confirm.
+The desktop app verifies the bundled V0.1.1 JAR and copies it into the
+instance's mods folder. Launch Minecraft to load it. This release supports
+Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
+Existing installations are not replaced. Unlinking does not uninstall Connect.
 
 ## Calculation Cache
 

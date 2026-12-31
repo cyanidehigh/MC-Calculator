@@ -1,4 +1,6 @@
 import json
+import hashlib
+import zipfile
 import os
 import multiprocessing
 from concurrent.futures import Future, ProcessPoolExecutor, wait
@@ -20,7 +22,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.2"
+APP_VERSION = "0.11.3"
+CONNECT_JAR = "MCCalculatorConnect-1.20.1-forge-0.1.1.jar"
+CONNECT_SHA256 = "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -481,6 +485,56 @@ def inspect_instance(folder):
         "AE2": versions(r"appliedenergistics2-(?:(?:neo)?forge-|fabric-)?((?:rv|[0-9]).*)"),
         "Platform": "Planned target" if target else "Outside current targets",
     }
+
+
+def install_target(folder):
+    details = inspect_instance(folder)
+    loader = re.fullmatch(r"forge-47\.(\d+)\.(\d+)", details["Loader"], re.I)
+    if (details["Minecraft"] != "1.20.1" or not loader
+            or tuple(map(int, loader.groups())) < (4, 29)):
+        raise ValueError("Connect 0.1.1 requires Minecraft 1.20.1 and Forge 47.4.29 or later in the 47 series.")
+    root = Path(details["Folder"]).resolve()
+    mods = root / "mods"
+    if mods.resolve() != mods:
+        raise ValueError("The mods folder redirects outside the selected folder.")
+    return mods / CONNECT_JAR
+
+
+def install_connect(folder, target):
+    if install_target(folder) != target:
+        raise ValueError("The linked instance changed. Reopen the connection and try again.")
+    # Check mod IDs too: users and launchers can rename the distributed JAR.
+    for jar in target.parent.iterdir():
+        if jar.suffix.lower() != ".jar":
+            continue
+        found = jar.name.lower().startswith("mccalculatorconnect")
+        if not found:
+            try:
+                with zipfile.ZipFile(jar) as archive:
+                    try:
+                        with archive.open("META-INF/mods.toml") as metadata:
+                            found = bool(re.search(rb"""(?im)^\s*modId\s*=\s*["']mccalculatorconnect["']""",
+                                                   metadata.read(262144).split(b"[[dependencies.")[0]))
+                    except KeyError:
+                        continue
+            except zipfile.BadZipFile as error:
+                raise ValueError(f"Cannot check {jar.name}. No changes made.") from error
+        if found:
+            raise ValueError(f"Connect already detected: {jar.name}\nNo files were changed.")
+    source = ROOT / "companion-mods" / CONNECT_JAR
+    if not source.is_file():
+        raise ValueError(f"Missing bundled installer: companion-mods/{CONNECT_JAR}")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != CONNECT_SHA256:
+        raise ValueError("The bundled Connect JAR failed verification. No files were changed.")
+    # Publish only a complete file, without replacing an existing destination.
+    with tempfile.TemporaryDirectory(dir=target.parent) as stage:
+        pending = Path(stage) / "connect.pending"
+        pending.write_bytes(data)
+        if os.name == "nt":
+            pending.rename(target)
+        else:
+            os.link(pending, target)
 
 
 def profile_cache(profile):

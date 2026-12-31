@@ -8,6 +8,11 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.3 | 2026-12-31
+
+- Install the bundled Connect V0.1.1 JAR offline from the active profile.
+  Check the platform and destination before installation and prevent duplicates.
+
 ## V0.11.2 | 2026-12-31
 
 - Prevent duplicate recipe saves within a profile, including edits that would

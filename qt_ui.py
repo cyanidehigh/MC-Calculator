@@ -327,6 +327,30 @@ class CalculatorApp(QMainWindow):
         linked = connection_settings().value(self.connection_key(), "")
         self.connection.setText("Modpack connection" if linked else "Link modpack")
         self.connection.setToolTip(str(linked) if linked else "Select a CurseForge instance")
+        self.install.setEnabled(bool(linked))
+        self.install.setToolTip("Install Connect in the linked instance" if linked else "Link a modpack first")
+
+    def install_companion(self):
+        folder = connection_settings().value(self.connection_key(), "", type=str)
+        if not folder:
+            self.refresh_connection()
+            return
+        try:
+            target = core.install_target(folder)
+            if target.exists():
+                QMessageBox.information(self, "MCCalculator Connect", f"Already installed:\n{target}")
+                return
+            answer = QMessageBox.question(self, "Install MCCalculator Connect",
+                f"Close Minecraft before installing.\n\nInstall Connect 0.1.1 here?\n{target}",
+                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if answer != QMessageBox.Yes:
+                return
+            core.install_connect(folder, target)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Connect installation", str(error))
+            return
+        self.status.setText("Connect 0.1.1 installed")
+        QMessageBox.information(self, "MCCalculator Connect", "Installed. Launch Minecraft to load Connect.")
 
     def preview_modpack(self, choose=False):
         settings = connection_settings()
@@ -407,6 +431,8 @@ class CalculatorApp(QMainWindow):
                           button("Machines", self.machines)))
         self.connection = button("Link modpack", lambda: self.preview_modpack())
         box.addWidget(self.connection)
+        self.install = button("Install MCCalculator Connect", self.install_companion)
+        box.addWidget(self.install)
         box.addSpacing(8)
         self.count = label("")
         box.addLayout(row(label("Recipes", "heading"), None, self.count))
