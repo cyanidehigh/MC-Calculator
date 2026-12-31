@@ -44,7 +44,7 @@ public final class Connect {
             @Override
             public InteractionResultHolder<ItemStack> m_7203_(Level level, Player player, InteractionHand hand) {
                 boolean client = level.m_5776_();
-                if (client) DeviceScreen.open(false);
+                if (client) RemoteScreen.open(player);
                 return InteractionResultHolder.m_19092_(player.m_21120_(hand), client);
             }
         });

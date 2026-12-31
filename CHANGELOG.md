@@ -8,6 +8,12 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.11.6 | 2026-12-31
+
+- Bundle Connect V0.2.0 for offline install and update. The Remote previews
+  JEI recipes, alternatives, machine suggestions and consolidated quantities.
+  Approval is session-only. Desktop transfer and AE2 remain pending.
+
 ## V0.11.5 | 2026-12-31
 
 - Added Update and Uninstall beside Install for linked Forge instances.

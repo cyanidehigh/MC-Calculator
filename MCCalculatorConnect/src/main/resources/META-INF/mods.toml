@@ -4,9 +4,9 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="mccalculatorconnect"
-version="0.1.1"
+version="0.2.0"
 displayName="MCCalculator Connect"
-description="Interaction test for the MCCalc Remote and MCCalc AE Bridge."
+description="Review JEI recipes in the MCCalc Remote. AE Bridge integration pending."
 
 [[dependencies.mccalculatorconnect]]
 modId="forge"

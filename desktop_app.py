@@ -22,10 +22,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.11.5"
-CONNECT_VERSION = "0.1.1"
+APP_VERSION = "0.11.6"
+CONNECT_VERSION = "0.2.0"
 CONNECT_JAR = f"MCCalculatorConnect-1.20.1-forge-{CONNECT_VERSION}.jar"
-CONNECT_SHA256 = "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf"
+CONNECT_SHA256 = "62f2cf3efcacfe28409b54191db4077089eb4f63cbe32c4a9df8c77e52e4d4e8"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",

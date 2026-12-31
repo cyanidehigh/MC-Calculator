@@ -1,4 +1,4 @@
-# MCCalculator V0.11.5
+# MCCalculator V0.11.6
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -75,7 +75,7 @@ linking again. Linking alone does not change any Minecraft files.
 
 Close Minecraft, select the linked profile and click **Install** below
 **Modpack connection**. Check the destination and confirm.
-The desktop app verifies the bundled V0.1.1 JAR and copies it into the
+The desktop app verifies the bundled V0.2.0 JAR and copies it into the
 instance's mods folder. Launch Minecraft to load it. This release supports
 Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
 Install is disabled for unavailable or incompatible links. Connect is checked
@@ -88,6 +88,19 @@ version. It does not download releases or replace the desktop application.
 profile link. Both require confirmation and keep the previous JAR in a
 separate `MCCalc-backup-*` folder in the instance root. Unknown builds and
 duplicate installations must be resolved manually.
+
+## Remote Recipe Preview
+
+With JEI installed, open the MCCalc Remote and use JEI's transfer (+) button
+on a recipe. Scroll the ingredient list. Left or right click a row with
+alternatives to cycle choices. Machine arrows cycle category suggestions;
+type a name for a different process. Approve retains one recipe in memory
+for the current player session. Clear discards it. No items are moved and
+no recipes are written to desktop profiles. Probabilities are not captured.
+
+Build from the companion directory with Java 17 and PowerShell:
+`./build.ps1 -Libraries <launcher-libraries-folder> -Jei <JEI-jar-path>`.
+The target is Forge 47.4.29 and JEI 15.75.0.244 for Minecraft 1.20.1.
 
 ## Calculation Cache
 
