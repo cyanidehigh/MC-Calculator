@@ -413,8 +413,11 @@ class CalculatorApp(QMainWindow):
         self.target.lineEdit().setPlaceholderText("Desired item")
         self.amount = number()
         self.go = button("Calculate", self.calculate, "primary")
+        limit = core.worker_limit()
+        self.workers = combo([f"Auto ({limit})"] + [str(n) for n in range(1, limit + 1)])
+        self.workers.setToolTip("Maximum scheduling workers. Choose 1 to disable multiprocessing.")
         box.addLayout(row(label("Desired item"), self.target, label("Amount"), self.amount,
-                          self.target_unit, self.go))
+                          self.target_unit, label("Workers"), self.workers, self.go))
         results = QSplitter()
         box.addWidget(results, 1)
         results.setHandleWidth(10)
@@ -1017,12 +1020,14 @@ class CalculatorApp(QMainWindow):
             return
         profile = deepcopy(self.profile)
         self.clear_cache.setEnabled(False)
+        workers = self.workers.currentIndex() or core.worker_limit()
+        self.workers.setEnabled(False)
         cancel = self.cancel = Event()
         result = self.future = Future()
 
         def work():
             try:
-                result.set_result(core.calculate_profile(profile, target, amount, unit, cancel))
+                result.set_result(core.calculate_profile(profile, target, amount, unit, cancel, workers))
             except Exception as error:
                 result.set_exception(error)
 
@@ -1046,6 +1051,7 @@ class CalculatorApp(QMainWindow):
         self.timer.stop()
         result, self.future = self.future, None
         self.clear_cache.setEnabled(True)
+        self.workers.setEnabled(True)
         self.go.setText("Calculate")
         if self.pending != self.request():
             self.status.setText("Inputs changed. Calculate again.")

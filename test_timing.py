@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import random
 from itertools import product
 
@@ -40,6 +41,24 @@ def earliest_shared_finish(times, slots, batch, needs):
 
 
 class TimingTests(unittest.TestCase):
+    def test_parallel_shared_supplier(self):
+        recipes = [recipe("Target", part("A"), part("B")),
+                   recipe("A", part("Plate")), recipe("B", part("Plate", 2)),
+                   recipe("Plate", part("Ore"), batch=4)]
+        recipes[1].chance = 75
+        plan = app.build_best_plan("Target", 100001, app.group_recipes(recipes))
+        settings = lambda m: (3, 5)
+        serial = app.schedule_plan(plan, settings)
+        with patch.object(app, "worker_limit", return_value=2):
+            self.assertEqual(app.schedule_plan(plan, settings, workers=2), serial)
+            with patch.object(app, "ProcessPoolExecutor", side_effect=OSError):
+                self.assertEqual(app.schedule_plan(plan, settings, workers=2), serial)
+
+    def test_small_jobs_skip_pool(self):
+        plan = app.build_best_plan("Target", 1, app.group_recipes([recipe("Target")]))
+        with patch.object(app, "ProcessPoolExecutor", side_effect=AssertionError):
+            app.schedule_plan(plan, lambda m: (1, 5), workers=4)
+
     def test_large_source_windows_match_individual_events(self):
         staggered = app._Parallel([(-2 - i, 20, 1, 1701) for i in range(17)])
         for incoming in [([([(-3, 1, 1, 12001)], 4, 0)]),

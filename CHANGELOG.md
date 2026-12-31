@@ -8,6 +8,12 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.10.0 | 2026-12-31
+
+- Schedule large independent machine workloads in separate processes.
+- Added an adaptive worker limit, a single-process option and a serial
+  fallback if workers cannot start.
+
 ## V0.9.0 | 2026-12-26
 
 - Added persistent per-profile caching for production plans, ingredient demand

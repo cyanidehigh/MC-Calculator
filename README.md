@@ -1,4 +1,4 @@
-# MCCalculator V0.9.0
+# MCCalculator V0.10.0
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -270,6 +270,18 @@ show when each process finishes in that schedule, not its running time.
 Actual network delays, shared machine capacity and delivery limits are excluded.
 
 If a machine/process does not have ticks per craft set, the time estimate will show that timing is unknown for that process.
+
+## CPU Usage
+
+Workers controls parallel scheduling for large production plans. Auto uses
+half the logical processors reported to Python, rounded down, with a minimum
+of one and a maximum of four. Choose 1 for single-process scheduling, or a
+lower limit if Minecraft needs more headroom. This limits worker processes,
+not CPU utilisation. The main process still manages routes and the cache.
+
+Small plans and full cache hits skip multiprocessing. Independent machines
+can run in separate workers; shared suppliers wait for all consumer deadlines.
+Changing the worker limit does not invalidate cached plans.
 
 ## Current Limitations
 

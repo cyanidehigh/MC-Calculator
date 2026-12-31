@@ -1,4 +1,8 @@
 import json
+import os
+import multiprocessing
+from concurrent.futures import Future, ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from plan_cache import PlanCache, digest
 import shutil
 import tempfile
@@ -16,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.9.0"
+APP_VERSION = "0.10.0"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -425,7 +429,7 @@ def profile_cache(profile):
     return PlanCache(PROFILE_ROOT.parent, profile.id, APP_VERSION)
 
 
-def calculate_profile(profile, item, amount, unit="item", cancel=None):
+def calculate_profile(profile, item, amount, unit="item", cancel=None, workers=None):
     grouped = group_recipes(profile.recipes)
     # Include every reachable alternative and even absent outputs. A new
     # supplier can change the winner without touching the old winning path.
@@ -450,14 +454,15 @@ def calculate_profile(profile, item, amount, unit="item", cancel=None):
         plan = cache.get(fingerprint)
         if plan is None:
             plan = build_best_plan(item, amount, grouped, unit, profile.preferred_routes,
-                                   profile.base_materials, profile.machines, cancel, cache)
+                                   profile.base_materials, profile.machines, cancel, cache,
+                                   worker_limit() if workers is None else workers)
             if plan and not plan["optimisation"]["cancelled"] and not (cancel and cancel.is_set()):
                 cache.put(fingerprint, plan)
         return plan
 
 
 def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_routes=None,
-                    base_materials=None, machines=None, cancel=None, cache=None):
+                    base_materials=None, machines=None, cancel=None, cache=None, workers=1):
     preferred_routes = preferred_routes or {}
     base_materials = set(base_materials or [])
     root = material_key(item, unit)
@@ -519,7 +524,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
 
     def time_score(candidate_plan):
         if "schedule" not in candidate_plan:
-            schedule = schedule_plan(candidate_plan, lambda m: machine_settings(machines or {}, m), cancel, cache)
+            schedule = schedule_plan(candidate_plan, lambda m: machine_settings(machines or {}, m), cancel, cache, workers)
             if schedule is None:
                 raise InterruptedError
             candidate_plan["schedule"] = schedule
@@ -1000,7 +1005,89 @@ def _supply_runs(incoming, needed, batch, slots, duration, cancel):
     return events + [tail]
 
 
-def schedule_plan(plan, machine_setting, cancel=None, cache=None):
+def worker_limit():
+    available = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    if hasattr(os, "sched_getaffinity"):
+        available = min(available, len(os.sched_getaffinity(0)))
+    return max(1, min(4, available // 2))
+
+
+def _init_worker(stop):
+    global _stop
+    _stop = stop
+
+
+def _worker(args):
+    return _machine_window(*args, _stop)
+
+
+def _machine_window(task, slots, duration, incoming, unknown, cancel):
+    runs = None
+    crafts = task["crafts"]
+    groups = (crafts + slots - 1) // slots
+    if not incoming or unknown:
+        runs = []
+        if crafts >= slots:
+            runs.append((-duration, duration, slots, crafts // slots))
+        if crafts % slots:
+            runs.append((-groups * duration, 0, crafts % slots, 1))
+    else:
+        incoming, needed, batch = _integer_demands(incoming, task["needed"], task["batch"])
+        consumer, used, kept = incoming[0]
+        last, spacing, size, repeats = consumer[0]
+        if task.get("chance") is not None and task["chance"] < 100:
+            deadlines = _attempt_deadlines(incoming, needed, batch, task["chance"], cancel)
+            try:
+                runs = _compress(_latest_starts(incoming, crafts, 1, slots, duration, cancel, deadlines))
+            except InterruptedError:
+                return None
+        elif (continuous := _saturated(incoming, needed, batch, slots, duration)):
+            runs = continuous
+        elif (len(incoming) == len(consumer) == 1 and not kept
+                and used * size == slots * batch):
+            # One wave feeds exactly one downstream wave.
+            runs = [(last - duration, max(duration, spacing), slots, repeats)]
+        elif task["depends_on"] and slots == 1 and needed >= 10000 * batch:
+            try:
+                runs = _busy_tail(incoming, needed, batch, slots, duration, cancel)
+                if not runs:
+                    runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
+            except InterruptedError:
+                return None
+        elif not task["depends_on"]:
+            window = _source_window(incoming, needed, batch, slots, duration, cancel)
+            if window is None:
+                return None
+            first, finish = window
+        else:
+            try:
+                runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
+            except InterruptedError:
+                return None
+    if runs:
+        first = min(t - gap * (n - 1) for t, gap, _, n in runs)
+        finish = max(r[0] for r in runs) + duration
+    return first, finish, runs if task["depends_on"] else None
+
+
+def schedule_plan(plan, machine_setting, cancel=None, cache=None, workers=1):
+    limit = min(workers, worker_limit())
+    if limit > 1 and sum(t["crafts"] >= 100000 for t in plan["tasks"]) >= 2:
+        ctx = multiprocessing.get_context("spawn")
+        try:
+            stop = ctx.Event()
+            with ProcessPoolExecutor(limit, mp_context=ctx, initializer=_init_worker,
+                                     initargs=(stop,)) as pool:
+                try:
+                    return _schedule(plan, machine_setting, cancel, cache, pool)
+                finally:
+                    stop.set()
+        except (BrokenProcessPool, OSError):
+            pass
+    return _schedule(plan, machine_setting, cancel, cache, None)
+
+
+def _schedule(plan, machine_setting, cancel, cache, pool):
     # The planner emits consumers before suppliers. Each consumer's latest
     # feasible starts are deadlines for its suppliers. With equal durations
     # per process and dedicated slots, moving any start earlier can only
@@ -1012,11 +1099,61 @@ def schedule_plan(plan, machine_setting, cancel=None, cache=None):
     requests = {}
     parent_keys = {}
     rows = []
+    pending = {}
+    parents = {}
     for task in tasks:
+        for supplier in task["depends_on"]:
+            parents.setdefault(supplier, []).append(task["id"])
+
+    def collect(task_id):
+        if task_id not in pending:
+            return True
+        task, result, signature, saved = pending.pop(task_id)
+        if isinstance(result, Future):
+            while not result.done():
+                if cancel is not None and cancel.is_set():
+                    return False
+                wait([result], timeout=0.05)
+            result = result.result()
+        if result is None:
+            return False
+        first, finish, runs = result
+        crafts = task["crafts"]
+        if cache and not unknown and not saved:
+            cache.put(signature, [first, finish, runs if task["depends_on"] else None,
+                                  bool(task["depends_on"]) and isinstance(runs, _Parallel)])
+        first, finish = Fraction(first, tick_scale), Fraction(finish, tick_scale)
+        rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts, recipe_id=task["id"],
+                         start=first, finish=finish, duration=finish - first,
+                         unknown=bool(unknown)))
+        if unknown or not task["depends_on"]:
+            return True
+        amounts = {}
+        for part in task["inputs"]:
+            unit = part.get("unit", "item")
+            key = material_key(part["item"], unit)
+            pair = amounts.setdefault(key, [0, 0])
+            pair[0 if part.get("consumed", True) else 1] += to_base_amount(part["amount"], unit)
+        for key, (consumed, kept) in amounts.items():
+            if cache:
+                parent_keys.setdefault(key, []).append([signature, consumed, kept])
+            if key in suppliers:
+                requests.setdefault(key, []).append((runs, consumed, kept))
+
+        return True
+
+    # Resolve consumer futures in original order, only when their supplier
+    # needs the combined demand. SQLite and plan assembly stay in the parent.
+    suppliers = {t["key"] for t in tasks}
+    for task in tasks:
+        if pool and cancel is not None and cancel.is_set():
+            return None
+        if not all(collect(parent) for parent in parents.get(task["id"], [])):
+            return None
+        signature = None
         slots, duration = settings[task["id"]]
         duration = int(Fraction(str(duration)) * tick_scale)
         crafts = task["crafts"]
-        groups = (crafts + slots - 1) // slots
         incoming = requests.pop(task["key"], [])
         runs = None
         saved = None
@@ -1032,67 +1169,19 @@ def schedule_plan(plan, machine_setting, cancel=None, cache=None):
             first, finish, runs, parallel = saved
             if parallel:
                 runs = _Parallel(runs)
-        elif not incoming or unknown:
-            runs = []
-            if crafts >= slots:
-                runs.append((-duration, duration, slots, crafts // slots))
-            if crafts % slots:
-                runs.append((-groups * duration, 0, crafts % slots, 1))
+            result = first, finish, runs
         else:
-            incoming, needed, batch = _integer_demands(incoming, task["needed"], task["batch"])
-            consumer, used, kept = incoming[0]
-            last, spacing, size, repeats = consumer[0]
-            if task.get("chance") is not None and task["chance"] < 100:
-                deadlines = _attempt_deadlines(incoming, needed, batch, task["chance"], cancel)
-                try:
-                    runs = _compress(_latest_starts(incoming, crafts, 1, slots, duration, cancel, deadlines))
-                except InterruptedError:
-                    return None
-            elif (continuous := _saturated(incoming, needed, batch, slots, duration)):
-                runs = continuous
-            elif (len(incoming) == len(consumer) == 1 and not kept
-                    and used * size == slots * batch):
-                # One wave feeds exactly one downstream wave.
-                runs = [(last - duration, max(duration, spacing), slots, repeats)]
-            elif task["depends_on"] and slots == 1 and needed >= 10000 * batch:
-                try:
-                    runs = _busy_tail(incoming, needed, batch, slots, duration, cancel)
-                    if not runs:
-                        runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
-                except InterruptedError:
-                    return None
-            elif not task["depends_on"]:
-                window = _source_window(incoming, needed, batch, slots, duration, cancel)
-                if window is None:
-                    return None
-                first, finish = window
+            args = (task, slots, duration, incoming, bool(unknown))
+            if (pool and incoming and not unknown and crafts >= 100000
+                    and sum(len(r) for r, _, _ in incoming) < 10000):
+                result = pool.submit(_worker, args)
             else:
-                try:
-                    runs = _supply_runs(incoming, needed, batch, slots, duration, cancel)
-                except InterruptedError:
-                    return None
-        if runs and not saved:
-            first = min(t - gap * (n - 1) for t, gap, _, n in runs)
-            finish = max(r[0] for r in runs) + duration
-        if cache and not unknown and not saved:
-            cache.put(signature, [first, finish, runs if task["depends_on"] else None,
-                                  bool(task["depends_on"]) and isinstance(runs, _Parallel)])
-        first, finish = Fraction(first, tick_scale), Fraction(finish, tick_scale)
-        rows.append(dict(item=task["item"], machine=task["machine"], crafts=crafts, recipe_id=task["id"],
-                         start=first, finish=finish, duration=finish - first,
-                         unknown=bool(unknown)))
-        if unknown or not task["depends_on"]:
-            continue
-        amounts = {}
-        for part in task["inputs"]:
-            unit = part.get("unit", "item")
-            key = material_key(part["item"], unit)
-            pair = amounts.setdefault(key, [0, 0])
-            pair[0 if part.get("consumed", True) else 1] += to_base_amount(part["amount"], unit)
-        for key, (consumed, kept) in amounts.items():
-            if cache:
-                parent_keys.setdefault(key, []).append([signature, consumed, kept])
-            requests.setdefault(key, []).append((runs, consumed, kept))
+                result = _machine_window(*args, cancel)
+        pending[task["id"]] = task, result, signature, saved
+    if not all(collect(key) for key in list(pending)):
+        return None
+    order = {task["id"]: i for i, task in enumerate(tasks)}
+    rows.sort(key=lambda row: order[row["recipe_id"]])
 
     total = -min((r["start"] for r in rows), default=0)
     processes = []
@@ -1145,6 +1234,7 @@ def matches_recipe(recipe, query, fields):
 
 
 if __name__ == "__main__":
-    sys.modules["desktop_app"] = sys.modules[__name__]
+    multiprocessing.freeze_support()
+    # Qt and spawned processes must import the same picklable module.
     from qt_ui import run
     sys.exit(run())
