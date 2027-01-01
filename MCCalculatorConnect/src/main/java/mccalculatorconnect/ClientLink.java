@@ -11,5 +11,10 @@ public final class ClientLink {
     @SubscribeEvent
     public static void setup(FMLClientSetupEvent event) {
         LiveLink.start(FMLPaths.GAMEDIR.get());
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.addListener(ClientLink::tick);
+    }
+
+    private static void tick(net.minecraftforge.event.TickEvent.ClientTickEvent event) {
+        if (event.phase == net.minecraftforge.event.TickEvent.Phase.END) DeviceScreen.refresh();
     }
 }

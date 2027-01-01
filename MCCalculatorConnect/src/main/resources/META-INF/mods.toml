@@ -4,7 +4,7 @@ license="All Rights Reserved"
 
 [[mods]]
 modId="mccalculatorconnect"
-version="0.4.0"
+version="0.8.0"
 displayName="MCCalculator Connect"
 description="Capture JEI recipes and save them to a live linked MCCalculator profile."
 

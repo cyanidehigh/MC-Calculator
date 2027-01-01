@@ -20,12 +20,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.12.0"
-CONNECT_VERSION = "0.4.0"
+APP_VERSION = "0.16.2"
+# Bump only when calculation semantics or the stored plan format change.
+CACHE_VERSION = "0.16.1"
+CONNECT_VERSION = "0.8.0"
 CONNECT_JAR = f"MCCalculatorConnect-1.20.1-forge-{CONNECT_VERSION}.jar"
-CONNECT_SHA256 = "21d2f4e488ab4aae291978c179d7aecd6f75767574300b73702be36a68bcf64d"
+CONNECT_SHA256 = "9ce12d65e429ed49ab9a2c58312e2055eea2419de4685f0c643cce1b98155ac3"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -540,6 +542,12 @@ def connect_snapshot(target):
         "4bfddb77e76fc99302012377f119c8ce14c640363ab1b227d5d466f12bc87bbf": "0.1.1",
         "62f2cf3efcacfe28409b54191db4077089eb4f63cbe32c4a9df8c77e52e4d4e8": "0.2.0",
         "90b7308901deb52db765f312ffea6333ab07f9d69a8bb7f2c1d99478cdfc94db": "0.3.0",
+        "21d2f4e488ab4aae291978c179d7aecd6f75767574300b73702be36a68bcf64d": "0.4.0",
+        "229808928d54aef7bb662c034ab896c0b28306a4bd112c29ef450596ff724a82": "0.4.1",
+        "468ce3e75ca4794018344990df84a6039d98c9e5af82e6c26d4837c56d840959": "0.4.2",
+        "71a1e5eeb37e2d3dae8e661f7b39e84ca35d6dcda8c903df6b1aedbb0c969fa7": "0.5.0",
+        "950f6b147198a2adc7ac951eded28abd77cc86bb62d6a960eba11ee72fdf4dc4": "0.6.0",
+        "8fef9eb97722f09ee937b43d3bd6d3c71372f24ff857115d4f5e7971b2c60db6": "0.7.0",
         CONNECT_SHA256: CONNECT_VERSION,
     }
     if checksum not in known:
@@ -604,11 +612,10 @@ def install_connect(folder, target):
 
 
 def profile_cache(profile):
-    return PlanCache(PROFILE_ROOT.parent, profile.id, APP_VERSION)
+    return PlanCache(PROFILE_ROOT.parent, profile.id, CACHE_VERSION)
 
 
-def calculate_profile(profile, item, amount, unit="item", cancel=None, workers=None):
-    grouped = group_recipes(profile.recipes)
+def reachable_materials(profile, grouped, item, unit):
     # Include every reachable alternative and even absent outputs. A new
     # supplier can change the winner without touching the old winning path.
     pending = [(item, unit)]
@@ -627,27 +634,142 @@ def calculate_profile(profile, item, amount, unit="item", cancel=None, workers=N
                     machine = r.machine or "Recipe"
                     routes.append([vars(r), profile.machines.get(machine), profile.machines.get(machine.lower())])
                     pending.extend((p["item"], p.get("unit", "item")) for p in r.inputs)
-    fingerprint = digest([APP_VERSION, "plan", item, amount, unit, reachable])
+    return reachable
+
+
+def calculate_profile(profile, item, amount, unit="item", cancel=None, workers=None, stock=None, preview=None):
+    grouped = group_recipes(profile.recipes)
+    if stock is not None:
+        # Live inventory and stock-dependent schedules never enter the disk cache.
+        return build_best_plan(item, amount, grouped, unit, profile.preferred_routes,
+                               profile.base_materials, profile.machines, cancel, None,
+                               worker_limit() if workers is None else workers, stock)
+    reachable = reachable_materials(profile, grouped, item, unit)
+    fingerprint = digest([CACHE_VERSION, "plan", item, amount, unit, reachable])
     with profile_cache(profile) as cache:
         plan = cache.get(fingerprint)
         if plan is None:
             plan = build_best_plan(item, amount, grouped, unit, profile.preferred_routes,
                                    profile.base_materials, profile.machines, cancel, cache,
-                                   worker_limit() if workers is None else workers)
+                                   worker_limit() if workers is None else workers, preview=preview)
             if plan and not plan["optimisation"]["cancelled"] and not (cancel and cancel.is_set()):
                 cache.put(fingerprint, plan)
         return plan
 
 
+class LivePlan:
+    """One immutable profile revision and target. Used by one worker at a time."""
+    def __init__(self, profile, item, amount, unit):
+        self.profile = profile
+        self.target = item, amount, unit
+        self.grouped = group_recipes(profile.recipes)
+        self.keys = set(reachable_materials(profile, self.grouped, item, unit))
+        self.baseline = self.previous = self.stock = None
+        self.materials = {}
+        self.windows = {}
+        self.graphs = {}
+        self.prepared = {}
+        self.options = {}
+        self.alternatives = set()
+
+    def material(self, recipe, needed, compute):
+        key = recipe.id, needed
+        if key not in self.materials:
+            if len(self.materials) >= 8000:
+                self.materials.clear()
+            self.materials[key] = compute()
+        return self.materials[key]
+
+    def get(self, key):
+        return self.windows.get(key)
+
+    def put(self, key, value):
+        if len(self.windows) >= 512:
+            self.windows.clear()
+        if not value[2] or len(value[2]) < 1024:
+            self.windows[key] = value
+
+    def update(self, inventory, cancel, workers, preview=None):
+        stock = {key: inventory[key] for key in self.keys if key in inventory}
+        if self.previous is not None and stock == self.stock:
+            return self.previous
+        item, amount, unit = self.target
+        root = material_key(item, unit)
+        if self.previous is not None:
+            # Extra finished goods beyond the target cannot affect any route.
+            # Nor can losing stock on an unused route make it more attractive.
+            changed = {k for k in self.keys if stock.get(k, 0) != self.stock.get(k, 0)}
+            if ((stock.get(root, 0) >= amount and self.stock.get(root, 0) >= amount)
+                    or all(self.previous["demand"].get(k, 0) <= stock.get(k, 0) < self.stock.get(k, 0)
+                           for k in changed)):
+                return self.record(dict(self.previous), stock)
+
+        preview_sent = False
+
+        def show_cached(route):
+            nonlocal preview_sent
+            if not preview or cancel.is_set():
+                return
+            # Replay a known route with current quantities, without scheduling
+            # or treating it as proof that no other route can now win.
+            selected = {t["key"]: t["id"] for t in route["tasks"]}
+            projected = build_best_plan(item, amount, self.grouped, unit, self.profile.preferred_routes,
+                                        self.profile.base_materials, cancel=cancel, cache=self,
+                                        stock=stock, replay=selected)
+            if projected:
+                preview(self.with_progress(projected, stock))
+                preview_sent = True
+
+        if self.baseline is None:
+            baseline = calculate_profile(self.profile, item, amount, unit, cancel, workers,
+                                         preview=show_cached if preview else None)
+            if not cancel.is_set():
+                self.baseline = baseline
+        if self.baseline is None or cancel.is_set():
+            return None
+        if stock and not preview_sent:
+            show_cached(self.previous or self.baseline)
+        plan = build_best_plan(item, amount, self.grouped, unit, self.profile.preferred_routes,
+                               self.profile.base_materials, self.profile.machines, cancel, self,
+                               workers, stock) if stock else dict(self.baseline)
+        if not plan or cancel.is_set():
+            return None
+        return self.record(plan, stock)
+
+    def record(self, plan, stock):
+        self.with_progress(plan, stock)
+        plan["baseline"] = self.baseline["schedule"]
+        self.previous, self.stock = plan, stock
+        return plan
+
+    def with_progress(self, plan, stock):
+        progress = []
+        demand = plan["demand"].copy()
+        for entry in plan["chain"]:
+            if entry["type"] == "reusable":
+                continue
+            name, u = entry["item"], entry["unit"]
+            key = material_key(name, u)
+            if key not in demand:
+                continue
+            required = demand.pop(key)
+            available = stock.get(key, 0)
+            progress.append((name, u, required, available, max(0, required - available)))
+        plan["progress"] = progress
+        return plan
+
+
 def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_routes=None,
-                    base_materials=None, machines=None, cancel=None, cache=None, workers=1):
+                    base_materials=None, machines=None, cancel=None, cache=None, workers=1, stock=None,
+                    preview=None, replay=None):
     preferred_routes = preferred_routes or {}
     base_materials = set(base_materials or [])
     root = material_key(item, unit)
+    stock = stock or {}
     amount = Fraction(str(amount))
-    options = {}
-    alternatives = set()
-    prepared = {}
+    options = cache.options if isinstance(cache, LivePlan) else {}
+    alternatives = cache.alternatives if isinstance(cache, LivePlan) else set()
+    prepared = cache.prepared if isinstance(cache, LivePlan) else {}
 
     def ingredients(recipe):
         if recipe.id not in prepared:
@@ -673,6 +795,11 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         return options[key]
 
     def expand(selected):
+        graphs = cache.graphs if isinstance(cache, LivePlan) and replay is None else None
+        if graphs is not None:
+            identity = (stock.get(root, 0) >= amount, tuple((k, r.id) for k, r in selected.items()))
+            if identity in graphs:
+                return graphs[identity]
         # Only follow selected edges. A cycle in a rejected alternative must
         # never turn a valid supplier into a raw input.
         edges = {}
@@ -686,12 +813,17 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             if key in materials:
                 continue
             materials[key] = (name, u)
+            if key == root and stock.get(key, 0) >= amount:
+                continue
             candidates = options[key] if key in options else routes(name, u)
             if not candidates:
                 continue
             if len(candidates) > 1 and key not in selected:
-                undecided.append(key)
-                continue
+                if replay is not None:
+                    selected[key] = next((r for r in candidates if r.id == replay.get(key)), candidates[0])
+                else:
+                    undecided.append(key)
+                    continue
             recipe = selected.get(key, candidates[0])
             recipes[key] = recipe
             edges[key] = ingredients(recipe)
@@ -708,7 +840,10 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                     order.append(child)
         if len(order) != len(degree):
             raise CycleError
-        return order, materials, recipes, undecided
+        graph = order, materials, recipes, undecided
+        if graphs is not None and len(graphs) < 96:
+            graphs[identity] = graph
+        return graph
 
     def time_score(candidate_plan):
         if "schedule" not in candidate_plan:
@@ -723,6 +858,30 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
     best = score = None
     partials = {}
     leaf_costs = {}
+    ties = []
+    projected = {}
+
+    def missing_inputs(recipe, needed, path):
+        # Follow deterministic subchains until the next choice. A branch
+        # always needs at least these missing materials, even with shared stock.
+        identity = recipe.id, needed
+        if identity in projected:
+            return projected[identity]
+        if recipe.id in path:
+            return set()
+        runs = recipe.attempts(math.ceil(needed / recipe.output_base_amount()))
+        result = set()
+        for name, u, child, qty, consumed in ingredients(recipe):
+            count = (qty * runs if consumed else qty) - stock.get(child, 0)
+            if count <= 0 or child in base_materials:
+                continue
+            choices = routes(name, u)
+            if not choices:
+                result.add(child)
+            elif len(choices) == 1:
+                result.update(missing_inputs(choices[0], count, path | {recipe.id}))
+        projected[identity] = result
+        return result
     timing_incomplete = False
     checked = pruned = 0
     stack = [{}]
@@ -741,12 +900,17 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         demand = {root: amount}
         if undecided:
             missing = bound = 0
+            absent = set()
             for key in order:
-                needed = demand[key]
+                needed = demand.get(key, 0) - stock.get(key, 0)
+                if needed <= 0:
+                    continue
                 if key not in recipes:
                     if key not in undecided:
                         bound += needed
                         missing += key not in base_materials
+                        if key not in base_materials:
+                            absent.add(key)
                     continue
                 recipe = recipes[key]
                 identity = recipe.id, needed
@@ -756,29 +920,60 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                                           for _, _, child, qty, consumed in ingredients(recipe)]
                 for child, qty in partials[identity]:
                     demand[child] = demand.get(child, 0) + qty
-            for key in undecided:
-                identity = key, demand[key]
+            # A later branch may add demand for a currently covered supplier.
+            # Only branch on suppliers that already have unmet demand.
+            active = [k for k in undecided if demand.get(k, 0) > stock.get(k, 0)]
+            branch = None
+            reserved = absent.copy()
+            for key in active:
+                identity = key, demand[key] - stock.get(key, 0)
                 if identity not in leaf_costs:
                     costs = []
-                    for recipe in options[key]:
-                        runs = recipe.attempts(math.ceil(demand[key] / recipe.output_base_amount()))
-                        costs.append(sum(qty * runs if consumed else qty
-                                         for name, u, _, qty, consumed in ingredients(recipe)
-                                         if not routes(name, u)))
-                    leaf_costs[identity] = min(costs)
-                bound += leaf_costs[identity]
+                    for index, recipe in enumerate(options[key]):
+                        runs = recipe.attempts(math.ceil(identity[1] / recipe.output_base_amount()))
+                        # Giving each branch the full stock underestimates shared
+                        # costs, keeping this bound safe for pruning.
+                        leaves = [(child, (qty * runs if consumed else qty) - stock.get(child, 0))
+                                  for name, u, child, qty, consumed in ingredients(recipe)
+                                  if not routes(name, u)]
+                        costs.append((missing_inputs(recipe, identity[1], set()),
+                                      sum(max(0, q) for _, q in leaves), index))
+                    expands = any(routes(name, u) for r in options[key]
+                                  for name, u, *_ in ingredients(r))
+                    leaf_costs[identity] = min(c[1] for c in costs), costs, expands
+                minimum, costs, expands = leaf_costs[identity]
+                # Count only disjoint groups of missing inputs across branches.
+                missing += min(len(keys - reserved) for keys, _, _ in costs)
+                for keys, _, _ in costs:
+                    reserved.update(keys)
+                costs = sorted((len(keys - absent), cost, i) for keys, cost, i in costs)
+                bound += minimum
+                # Visit the most discriminating decisions first. This is only
+                # search order: never add potentially shared missing items twice.
+                priority = (costs[0][0], expands, costs[-1][0] - costs[0][0], costs[-1][1] - minimum)
+                if branch is None or priority > branch[0]:
+                    branch = priority, key, costs
             if score and (missing, bound) > score[:2]:
                 pruned += 1
                 continue
-            key = undecided[0]
-            stack.extend({**selected, key: r} for r in reversed(options[key]))
-            continue
+            if active:
+                _, key, costs = branch
+                if len(active) == 1:
+                    costs.sort(key=lambda row: row[2])
+                stack.extend({**selected, key: options[key][i]} for _, _, i in reversed(costs))
+                continue
         plan = empty_plan()
         tasks = {}
         missing = 0
         for key in order:
             name, u = materials[key]
-            needed = demand[key]
+            needed = demand.get(key, 0)
+            stored = min(needed, stock.get(key, 0))
+            if stored:
+                plan["chain"].append(dict(item=name, amount=stored, unit=u, type="stored"))
+                needed -= stored
+            if not needed:
+                continue
             if key not in recipes:
                 add_raw(plan, name, needed, u)
                 kind = "raw" if key in base_materials else "missing"
@@ -816,10 +1011,11 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
                               machine=recipe.machine or "Recipe", crafts=crafts,
                               key=key, needed=needed, batch=batch, inputs=recipe.inputs, chance=recipe.chance,
-                              depends_on=dependencies)
+                              stored=stored, depends_on=dependencies)
 
 
         plan["cost"] = sum(row["amount"] for row in plan["raw"].values())
+        plan["demand"] = demand
 
 
         checked += 1
@@ -828,30 +1024,47 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             plan["tasks"].append(task)
         if root in tasks:
             plan["root_tasks"] = [tasks[root]["id"]]
+        if replay is not None:
+            plan["optimisation"] = dict(cancelled=False, checked=0, pruned=0,
+                                        missing=missing, unknown_time=True)
+            plan["schedule"] = dict(processes=[], rows=[], unknown=[], total_ticks=0)
+            plan["provisional"] = True
+            return plan
         candidate = (missing, plan["cost"],
                      sum(row["amount"] for row in plan["surplus"].values()),
                      sum(task["crafts"] for task in tasks.values()))
         # Time is the last tie-breaker. Don't schedule every provisional winner.
         if score is None or candidate < score:
             best, score = plan, candidate
+            ties.clear()
             timing_incomplete = False
         elif candidate == score:
-            try:
-                previous = time_score(best)
-                current = time_score(plan)
-            except InterruptedError:
-                stack.append(selected)
-                break
-            timing_incomplete |= previous[0] or current[0]
-            if current < previous:
-                best = plan
+            ties.append(plan)
+            # Bound memory for packs with many equivalent machine choices.
+            if len(ties) >= 16:
+                try:
+                    for tied in ties:
+                        previous, current = time_score(best), time_score(tied)
+                        timing_incomplete |= previous[0] or current[0]
+                        if current < previous:
+                            best = tied
+                except InterruptedError:
+                    return None
+                ties.clear()
 
     if best is None:
-        if stack:
+        if stack or replay is not None:
             return None
         raise ValueError(f"No acyclic route for {item}. Check preferred routes or mark a cycle input as a base material.")
+    if preview:
+        preview(best)
     try:
         timing_incomplete |= time_score(best)[0]
+        for plan in ties:
+            current = time_score(plan)
+            timing_incomplete |= current[0]
+            if current < time_score(best):
+                best = plan
     except InterruptedError:
         return None
     best["optimisation"] = dict(cancelled=bool(stack), checked=checked, pruned=pruned,
@@ -922,11 +1135,14 @@ def _attempt_deadlines(requests, needed, batch, chance, cancel):
     for index, (back, quantity) in enumerate(heapq.merge(*streams)):
         if index % 1024 == 1023 and cancel is not None and cancel.is_set():
             raise InterruptedError
-        needed -= quantity
+        # Stock serves the earliest deadlines; consume only the unmet tail.
+        needed = max(0, needed - quantity)
         earlier = attempts(needed)
         if remaining > earlier:
             yield back, remaining - earlier
         remaining = earlier
+        if not remaining:
+            break
 
 
 def _latest_starts(requests, needed, batch, slots, duration, cancel, deadlines=None):
@@ -1027,6 +1243,18 @@ def _saturated(incoming, needed, batch, slots, duration):
                for start, gap, size, n in runs]
     latest = max(t for t, _, _, _ in streams)
     earliest = min(t - gap * (n - 1) for t, gap, _, n in streams)
+    if len(streams) == 2 and slots <= 256:
+        (start, gap, volume, n), (tail, _, partial, count) = streams
+        if (count == 1 and tail == start - gap * n and partial <= volume
+                and volume % batch == 0 and math.ceil(Fraction(slots * batch, volume)) * gap <= duration):
+            # The earliest wave may be partly covered by stock. Give each
+            # lane its exact first deadline and repeat until demand is met.
+            last_wave = (partial + batch - 1) // batch
+            per_wave = volume // batch
+            total = n * per_wave + last_wave
+            return _Parallel((start - (lane // per_wave) * gap - duration, duration, 1,
+                              1 + (total - lane - 1) // slots)
+                             for lane in range(min(slots, total)))
     if len(streams) == 1 and slots <= 256:
         start, gap, volume, n = streams[0]
         # If the next rotation's deadlines advance by at most one craft
@@ -1078,7 +1306,26 @@ def _source_window(incoming, needed, batch, slots, duration, cancel):
                 best = max(t + i * gap + ((n - i) * q + capacity - 1) // capacity * duration
                            for i in range(offset, min(n, offset + period)))
                 return -best, -left
+        # Between stream endpoints, shifting by a common period removes a
+        # fixed whole number of waves. Only the first or last cycle can win.
+        bounds = sorted({x for t, g, _, n in runs for x in (t, t + g * (n - 1) + 1)})
         best = high + duration
+        budget = 25000
+        for a, end in zip(bounds, bounds[1:]):
+            active = [(g, q) for t, g, q, n in runs if g and t <= a <= t + g * (n - 1)]
+            period = math.lcm(*(g for g, _ in active))
+            volume = sum(period // g * q for g, q in active)
+            factor = capacity // math.gcd(volume, capacity)
+            period *= factor
+            budget -= min(period, end - a)
+            if budget < 0:
+                break
+            if period * capacity > volume * factor * duration:
+                a = max(a, end - period)
+            for x in range(a, min(end, a + period)):
+                best = max(best, x + (demand(x) + capacity - 1) // capacity * duration)
+        else:
+            return -best, -left
         intervals = [(low, high)]
         while intervals:
             if cancel is not None and cancel.is_set():
@@ -1292,6 +1539,148 @@ def _worker(args):
     return _machine_window(*args, _stop)
 
 
+class _Dense:
+    def __init__(self, times, sizes):
+        self.times, self.sizes = times, sizes
+
+    def __len__(self):
+        return len(self.times)
+
+    def __iter__(self):
+        return ((-int(t), 0, int(q), 1) for t, q in zip(self.times, self.sizes))
+
+    def __getitem__(self, i):
+        return -int(self.times[i]), 0, int(self.sizes[i]), 1
+
+
+def _array_runs(incoming, needed, batch, slots, duration, chance, crafts, cancel):
+    # For large irregular streams compute the same backwards deadlines in
+    # bulk. Keep this optional and bound both memory and signed arithmetic.
+    if not 50000 <= crafts <= 3000000 or slots > 256:
+        return None
+    count = sum(len(runs) if isinstance(runs, _Dense) else sum(n for _, _, _, n in runs)
+                for runs, _, _ in incoming)
+    if count > 3500000 or count < 10000:
+        return None
+    rate = Fraction(str(chance or 100)) / 100
+    if max(needed, batch, crafts * rate.numerator, rate.denominator, duration * crafts) >= 2**60:
+        return None
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    times = np.empty(count + len(incoming), dtype=np.int64)
+    amounts = np.empty_like(times)
+    pos = 0
+    total = 0
+    for runs, used, kept in incoming:
+        total += kept
+        if total >= 2**60:
+            return None
+        if isinstance(runs, _Dense):
+            total += int(runs.sizes.sum()) * used
+            if total >= 2**60 or runs.times[-1] >= 2**60:
+                return None
+            if used:
+                times[pos:pos+len(runs)] = runs.times
+                amounts[pos:pos+len(runs)] = runs.sizes * used
+                pos += len(runs)
+            if kept:
+                times[pos], amounts[pos] = runs.times[-1], kept
+                pos += 1
+            continue
+        for t, gap, size, n in runs:
+            total += size * used * n
+            if -t + gap * n >= 2**60 or total >= 2**60:
+                return None
+            if used:
+                times[pos:pos+n] = np.arange(n, dtype=np.int64) * gap - t
+                amounts[pos:pos+n] = size * used
+                pos += n
+        if kept:
+            times[pos] = max(-t + gap * (n-1) for t, gap, _, n in runs)
+            amounts[pos] = kept
+            pos += 1
+    if total < needed:
+        return None
+    order = times[:pos].argsort(kind="stable")
+    cumulative = amounts[order].cumsum()
+    del amounts
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError
+    # The jth attempt from the front is due when the first j-1 attempts
+    # no longer cover demand. Search cumulative requests in reverse order.
+    thresholds = np.arange(crafts-1, -1, -1, dtype=np.int64)
+    thresholds *= rate.numerator
+    thresholds //= rate.denominator
+    thresholds *= -batch
+    thresholds += needed
+    starts = times[order[np.searchsorted(cumulative, thresholds)]]
+    del times, cumulative, order, thresholds
+    # Identical slots: start[i] = max(deadline[i], start[i-slots]) + duration.
+    offsets = np.arange(1, (crafts + slots - 1)//slots + 1, dtype=np.int64) * duration
+    for lane in range(min(slots, crafts)):
+        values = starts[lane::slots]
+        shift = offsets[:len(values)]
+        values += duration
+        values -= shift
+        np.maximum.accumulate(values, out=values)
+        values += shift
+    unique, sizes = np.unique(starts, return_counts=True)
+    if len(unique) == 1:
+        return [(-int(unique[0]), 0, crafts, 1)]
+    gaps = np.diff(unique)
+    cuts = np.flatnonzero((sizes[1:] != sizes[:-1]) | (gaps != np.append(gaps[1:], gaps[-1]))) + 1
+    if len(cuts) > 100000:
+        # Preserve dense streams as compact numeric arrays for the next supplier.
+        return _Dense(unique, sizes)
+    result = []
+    start = 0
+    for end in [*cuts.tolist(), len(unique)]:
+        result.append((-int(unique[start]), int(gaps[start]) if end-start > 1 else 0,
+                       int(sizes[start]), end-start))
+        start = end
+    return result
+
+
+def _uncovered_requests(incoming, needed):
+    # Work backwards: keep exactly the latest 'needed' units. Find the
+    # boundary in compressed streams rather than visiting every craft.
+    streams = []
+    for runs, used, kept in incoming:
+        if used:
+            streams.extend((-t, gap, size * used, n) for t, gap, size, n in runs)
+        if kept:
+            streams.append((max((n - 1) * g - t for t, g, _, n in runs), 0, kept, 1))
+
+    def before(t, start, gap, n):
+        if t <= start:
+            return 0
+        return min(n, (t - start + gap - 1) // gap) if gap else n
+
+    lo = min(t for t, _, _, _ in streams)
+    hi = max(t + g * (n - 1) for t, g, _, n in streams)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        total = sum(before(mid, t, g, n) * q for t, g, q, n in streams)
+        if total < needed:
+            lo = mid
+        else:
+            hi = mid - 1
+    result = []
+    for t, g, q, n in streams:
+        count = before(lo, t, g, n)
+        if count:
+            result.append(([(-t, g, q, count)], 1, 0))
+            needed -= count * q
+    if len(result) == 1:
+        t, g, q, n = result[0][0][0]
+        if needed == q and -lo == t - g * n:
+            return [([(t, g, q, n + 1)], 1, 0)]
+    result.append(([(-lo, 0, needed, 1)], 1, 0))
+    return result
+
+
 def _machine_window(task, slots, duration, incoming, unknown, cancel):
     runs = None
     crafts = task["crafts"]
@@ -1304,10 +1693,19 @@ def _machine_window(task, slots, duration, incoming, unknown, cancel):
             runs.append((-groups * duration, 0, crafts % slots, 1))
     else:
         incoming, needed, batch = _integer_demands(incoming, task["needed"], task["batch"])
+        try:
+            fast = _array_runs(incoming, needed, batch, slots, duration, task.get("chance"), crafts, cancel)
+        except InterruptedError:
+            return None
+        if fast is not None:
+            return fast[-1][0] - fast[-1][1] * (fast[-1][3]-1), fast[0][0] + duration, fast if task["depends_on"] else None
+        incoming = [(list(r) if isinstance(r, _Dense) else r, u, k) for r, u, k in incoming]
+        if task.get("stored"):
+            incoming = _uncovered_requests(incoming, needed)
         consumer, used, kept = incoming[0]
         last, spacing, size, repeats = consumer[0]
         if task.get("chance") is not None and task["chance"] < 100:
-            deadlines = _attempt_deadlines(incoming, needed, batch, task["chance"], cancel)
+            deadlines = _attempt_deadlines(incoming, needed, batch, task.get("chance") or 100, cancel)
             try:
                 runs = _compress(_latest_starts(incoming, crafts, 1, slots, duration, cancel, deadlines))
             except InterruptedError:
@@ -1392,7 +1790,7 @@ def _schedule(plan, machine_setting, cancel, cache, pool):
             return False
         first, finish, runs = result
         crafts = task["crafts"]
-        if cache and not unknown and not saved:
+        if cache and not unknown and not saved and not isinstance(runs, _Dense):
             cache.put(signature, [first, finish, runs if task["depends_on"] else None,
                                   bool(task["depends_on"]) and isinstance(runs, _Parallel)])
         first, finish = Fraction(first, tick_scale), Fraction(finish, tick_scale)
@@ -1433,7 +1831,7 @@ def _schedule(plan, machine_setting, cancel, cache, pool):
         if cache and not unknown:
             # Parent signatures represent the complete deadline streams,
             # including every consumer of a shared supplier.
-            signature = digest([APP_VERSION, "schedule", tick_scale, slots, duration,
+            signature = digest([CACHE_VERSION, "schedule", tick_scale, slots, duration,
                                 task["key"], crafts, task["needed"], task["batch"],
                                 task.get("chance"), bool(task["depends_on"]),
                                 parent_keys.pop(task["key"], [])])

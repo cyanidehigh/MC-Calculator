@@ -12,6 +12,9 @@ import java.util.concurrent.*;
 final class LiveLink {
     record Session(int port, String token, String profile) {}
     private static volatile Session current;
+    static volatile String bridge;
+    record Source(String id, java.util.function.Function<Boolean, CompletableFuture<JsonArray>> read) {}
+    static volatile Source source;
     private static volatile long lastPing;
     private static boolean started;
 
@@ -40,6 +43,19 @@ final class LiveLink {
                 if (!"live".equals(reply.get("result").getAsString())) throw new IOException();
                 current = new Session(session.port(), session.token(), reply.get("profile").getAsString());
                 lastPing = System.nanoTime();
+                Source active = source;
+                String kind = reply.has("patterns") ? "patterns" : "inventory";
+                if (active != null && reply.has(kind) && active.id().equals(reply.get("source").getAsString())) {
+                    JsonObject snapshot = new JsonObject();
+                    snapshot.add(kind, reply.get(kind));
+                    try {
+                        JsonArray rows = active.read().apply(kind.equals("patterns")).get(3, TimeUnit.SECONDS);
+                        if (source == active) snapshot.add("rows", rows);
+                    } catch (Exception unavailable) {
+                        // No rows signals failure, distinct from an empty network.
+                    }
+                    if (source == active) exchange(session, null, snapshot);
+                }
             } catch (Exception unavailable) {
                 current = null;
             }
@@ -54,15 +70,35 @@ final class LiveLink {
     }
 
     static JsonObject request(Session session, JsonObject recipe) throws IOException {
+        return exchange(session, recipe, null);
+    }
+
+    private static JsonObject exchange(Session session, JsonObject recipe, JsonObject snapshot) throws IOException {
         JsonObject msg = new JsonObject();
         msg.addProperty("protocol", 1);
         msg.addProperty("token", session.token());
         msg.addProperty("action", recipe == null ? "ping" : "save");
+        String status = bridge;
+        Source active = source;
+        if (active != null) msg.addProperty("source", active.id());
+        if (snapshot != null) {
+            msg.addProperty("action", snapshot.has("patterns") ? "patterns" : "inventory");
+            msg.add("snapshot", snapshot);
+        }
+        if (recipe == null && status != null) msg.addProperty("bridge", status);
         if (recipe != null) msg.add("recipe", recipe);
         try (Socket socket = new Socket(Proxy.NO_PROXY)) {
             socket.connect(new InetSocketAddress("127.0.0.1", session.port()), 750);
             socket.setSoTimeout(recipe == null ? 1500 : 10000);
-            socket.getOutputStream().write((msg + "\n").getBytes(StandardCharsets.UTF_8));
+            byte[] payload = (msg + "\n").getBytes(StandardCharsets.UTF_8);
+            if (payload.length > 16 * 1024 * 1024) {
+                // Report a failed refresh without dropping the live session or
+                // ever representing a truncated inventory as an empty network.
+                if (snapshot == null) throw new IOException("Payload too large");
+                snapshot.remove("rows");
+                payload = (msg + "\n").getBytes(StandardCharsets.UTF_8);
+            }
+            socket.getOutputStream().write(payload);
             byte[] bytes = socket.getInputStream().readNBytes(4096);
             return JsonParser.parseString(new String(bytes, StandardCharsets.UTF_8)).getAsJsonObject();
         }

@@ -8,6 +8,50 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.16.2
+
+- Reuse compatible V0.16.1 cached plans and preview current-stock quantities
+  before exact route and timing verification. Reuse live dependency graphs
+  and skip searches for stock changes proven not to change the winner.
+
+## V0.16.1
+
+- Reduce route search and scheduling work for large production chains.
+  Include stored intermediates in route bounds. Use NumPy when available
+  for large deadline streams, retaining the exact Python fallback.
+
+## V0.16.0
+
+- Bundle Connect V0.8.0. Oversized snapshots fail without dropping the live session.
+- Monitor target stock with timed refreshes, current shortfalls and estimated
+  remaining time. Pause on disconnect and resume with a fresh snapshot.
+
+## V0.15.0
+
+- Bundle Connect V0.7.0 with read-only AE2 pattern discovery, desktop review,
+  machine assignment and duplicate-safe bulk approval.
+- Add per-profile standalone mode without removing links or imported recipes.
+
+## V0.14.0
+
+- Bundle Connect V0.6.0 with on-demand, read-only single-player AE2 inventory.
+- Search stored items and fluids. Show 2B+ above two billion without truncating stock.
+- Plan target stock or additional production using fresh ME quantities across
+  shared ingredients, route selection, batch sizes and production timing.
+
+## V0.13.0
+
+- Bundle Connect V0.5.0 with a channel-free AE Bridge (1 AE/t).
+- Show the inspected Bridge's ME status in the desktop connection indicator.
+
+## V0.12.2
+
+- Bundle Connect V0.4.2. Craft one MCCalc Remote with one iron ingot above one paper.
+
+## V0.12.1
+
+- Bundle Connect V0.4.1 with a smartphone model and texture for the MCCalc Remote.
+
 ## V0.12.0 | 2026-12-31
 
 - Bundle Connect V0.4.0. Save explicitly approved Remote recipes to the

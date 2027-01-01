@@ -6,3 +6,13 @@
 /__pycache__/
 *.py[cod]
 HANDOFF.md
+/test_*.py
+/tests/
+/MCCalculatorConnect/src/test/
+/companion-mods/*.jar
+!/companion-mods/MCCalculatorConnect-1.20.1-forge-0.8.0.jar
+/build/
+/dist/
+/.venv/
+*.spec
+*.zip

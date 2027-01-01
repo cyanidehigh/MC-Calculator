@@ -12,6 +12,9 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.*;
+import net.minecraftforge.fml.ModList;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraftforge.event.BuildCreativeModeTabContentsEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -28,15 +31,34 @@ public final class Connect {
 
     // Runtime SRG names: Properties.of().strength(2, 6) and stacksTo(1).
     private static final RegistryObject<Block> BRIDGE = BLOCKS.register("mccalc_ae_bridge",
-        () -> new Block(BlockBehaviour.Properties.m_284310_().m_60913_(2f, 6f)) {
+        BridgeBlock::new);
+    private static final DeferredRegister<BlockEntityType<?>> ENTITIES =
+        DeferredRegister.create(ForgeRegistries.BLOCK_ENTITY_TYPES, ID);
+    static final RegistryObject<BlockEntityType<BridgeEntity>> TYPE = ENTITIES.register("mccalc_ae_bridge",
+        () -> BlockEntityType.Builder.<BridgeEntity>m_155273_(Connect::makeBridge, BRIDGE.get()).m_58966_(null));
+
+    private static BridgeEntity makeBridge(BlockPos pos, BlockState state) {
+        return ModList.get().isLoaded("ae2") ? new AeBridge(pos, state) : new BridgeEntity(pos, state);
+    }
+
+    private static final class BridgeBlock extends Block implements EntityBlock {
+            BridgeBlock() { super(BlockBehaviour.Properties.m_284310_().m_60913_(2f, 6f)); }
+            @Override public BlockEntity m_142194_(BlockPos pos, BlockState state) {
+                return makeBridge(pos, state);
+            }
+            @Override public <T extends BlockEntity> BlockEntityTicker<T> m_142354_(
+                    Level level, BlockState state, BlockEntityType<T> type) {
+                if (level.m_5776_() || type != TYPE.get()) return null;
+                return (world, pos, block, entity) -> ((BridgeEntity)entity).tick(world);
+            }
             @Override
             public InteractionResult m_6227_(BlockState state, Level level, BlockPos pos,
                     Player player, InteractionHand hand, BlockHitResult hit) {
                 boolean client = level.m_5776_();
-                if (client) DeviceScreen.open(true);
+                if (client) DeviceScreen.open(level, pos);
                 return InteractionResult.m_19078_(client);
             }
-        });
+    }
     private static final RegistryObject<Item> BRIDGE_ITEM = ITEMS.register("mccalc_ae_bridge",
         () -> new BlockItem(BRIDGE.get(), new Item.Properties()));
     private static final RegistryObject<Item> REMOTE = ITEMS.register("mccalc_remote",
@@ -53,6 +75,7 @@ public final class Connect {
         var bus = context.getModEventBus();
         BLOCKS.register(bus);
         ITEMS.register(bus);
+        ENTITIES.register(bus);
         bus.addListener(Connect::creativeTabs);
     }
 

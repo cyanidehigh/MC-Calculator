@@ -1,4 +1,4 @@
-# MCCalculator V0.12.0
+# MCCalculator V0.16.2
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -6,16 +6,26 @@ MCCalculator is a portable desktop production-chain calculator for modded Minecr
 
 It is built for packs where recipes, machines, passive resource generation, alternate routes, and reusable crafting items can make spreadsheet planning painful. The app lets you enter recipes by hand, group them by modpack profile, and calculate what is needed to make a chosen amount of an item.
 
-## Requirements
+## Windows quick start
+
+Download **MCCalculator-0.16.2-Windows-x64.zip** from the GitHub release
+assets, extract the entire folder somewhere writable, and double-click
+**MCCalculator.exe**. No Python installation is needed for the portable ZIP.
+Keep the supporting folders next to the executable. Start with a new profile
+or bring your existing `profile` folder across while the app is closed.
+Minecraft and Connect are optional.
+
+## Running from source
+
+GitHub's **Code > Download ZIP** contains the source, not the portable app.
 
 - Windows
 - Python 3.10 or newer
 - PySide6 Essentials (Qt for Python)
-
-## Running The App
+- NumPy for faster large production schedules (optional at runtime)
 
 On each new computer, open a terminal in the project folder and install
-the UI dependency once:
+the dependencies once:
 
 ```text
 py -m pip install -r requirements.txt
@@ -53,6 +63,7 @@ This means the whole folder can be moved to another drive or computer. Keep thes
 - `plan_cache.py`
 - `qt_ui.py`
 - `tether.py`
+- `me_patterns.py`
 - `requirements.txt`
 - `launch.bat`
 - `profile/`
@@ -76,7 +87,9 @@ linking again. Linking alone does not change any Minecraft files.
 
 Close Minecraft, select the linked profile and click **Install** below
 **Modpack connection**. Check the destination and confirm.
-The desktop app verifies the bundled V0.4.0 JAR and copies it into the
+Craft one MCCalc Remote by placing an iron ingot directly above a piece of paper in your inventory crafting grid.
+
+The desktop app verifies the bundled V0.8.0 JAR and copies it into the
 instance's mods folder. Launch Minecraft to load it. This release supports
 Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
 Install is disabled for unavailable or incompatible links. Connect is checked
@@ -89,6 +102,67 @@ version. It does not download releases or replace the desktop application.
 profile link. Both require confirmation and keep the previous JAR in a
 separate `MCCalc-backup-*` folder in the instance root. Unknown builds and
 duplicate installations must be resolved manually.
+
+## Standalone mode
+
+Unlinked profiles work offline by default. For a linked profile, open
+**Modpack connection**, tick **Standalone mode** and save. This closes the
+desktop listener and hides Connect controls without removing the link,
+installed mod or imported recipes. Untick and save to reconnect.
+
+## AE Bridge
+
+With AE2 installed (target: Forge 15.4.12), place an MCCalc AE Bridge
+against an ME cable on any face. It draws 1 AE/t and requires no channel.
+Right-click to inspect power and desktop connectivity. The linked desktop
+shows the last inspected Bridge's state until it unloads or is removed.
+Re-place Bridges from older releases if they have no block entity.
+
+In a local single-player world, keep the game running unpaused. Open
+**ME Inventory** to request a searchable snapshot of stored items and fluids.
+Refresh to read again. The 2B+ display cap applies to counts above two billion
+items or mB; calculations use the full reported count.
+
+Enable **Use ME inventory** to request fresh stock on each calculation.
+**Target stock** counts finished products already stored. **Additional production**
+ignores finished stock. Both use intermediate and raw stock once across the plan.
+Recipes match by display name (case insensitive) and material type. Tagged
+entries and ambiguous names are listed but excluded from allocation.
+Inventory is never written to profiles or the calculation cache. If the request
+fails, check the Bridge and retry. Snapshots are limited to 100,000 entries
+and 16 MiB. No items are reserved or extracted and no crafts are issued.
+
+## Live planning
+
+Select **Use ME inventory**, **Target stock** and **Live planning**, then
+press **Calculate**. Choose a 5, 15 (default), 30 or 60 second interval.
+The monitor skips busy intervals. Removing finished products increases
+the shortfall again, even after reaching 100%. This measures stored stock,
+not cumulative production. Stock progress shows demand before rounding,
+after crediting stored products higher up the chain. Fluids use mB.
+
+From-scratch and remaining times are model estimates, not measured rates.
+Live planning can show provisional quantities from a cached route while
+checking other routes against current stock. Final times follow verification.
+If the Bridge disconnects, the last plan stays visible as outdated until a
+fresh snapshot arrives. Reopen the Bridge if it unloaded. Changing the target,
+profile or recipes stops monitoring. No live stock is saved to disk.
+
+## ME Patterns
+
+Right-click an online Bridge in an unpaused single-player world, then open
+**ME Patterns**. Refresh reads the network's advertised patterns on demand
+(up to 20,000 patterns and 16 MiB). Search by name or registry ID.
+Statuses compare against current profile recipes using the displayed machine.
+Select rows and choose a machine override for bulk approval. Processing
+patterns require an explicit machine. Exact duplicates are skipped.
+
+Use **Review in editor** to create an unsaved draft. Choose substitutions
+before opening the editor. Tagged items, returned containers, custom types
+and multiple outputs require individual review. Each output becomes a
+separate option with the full inputs, without credit for byproducts.
+Registry IDs and tags are for review only. Unsupported entries are counted
+as skipped. Approved recipes remain in the profile after disconnection.
 
 ## Live Recipe Transfer
 
@@ -115,8 +189,12 @@ are disabled. No queue or automatic retries: if a reply is lost, check the
 profile before approving again. Clear only clears the Remote draft.
 
 Build from the companion directory with Java 17 and PowerShell:
-`./build.ps1 -Libraries <launcher-libraries-folder> -Jei <JEI-jar-path>`.
+`./build.ps1 -Libraries <launcher-libraries-folder> -Jei <JEI-jar-path> -Ae2 <AE2-jar-path>`.
 The target is Forge 47.4.29 and JEI 15.75.0.244 for Minecraft 1.20.1.
+
+Build a portable release from the repository root on 64-bit Windows with
+the dependencies above and PyInstaller 6 installed. Run `./package.ps1`
+in PowerShell. Upload the ZIP from `dist/` as a GitHub release asset.
 
 ## Calculation Cache
 

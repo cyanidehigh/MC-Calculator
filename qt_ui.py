@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QTableWidget, QTableWidgetItem, QTextEdit, QTreeWidget, QTreeWidgetItem,
-    QVBoxLayout, QWidget, QAbstractItemView, QLayout, QMenu, QFileDialog,
+    QVBoxLayout, QWidget, QAbstractItemView, QLayout, QMenu, QFileDialog, QTabWidget,
 )
 
 import desktop_app as core
@@ -279,7 +279,12 @@ def fill(w, rows, numeric):
             w.setItem(i, j, cell)
 
 
+def stock_text(amount):
+    return "2B+" if amount > 2_000_000_000 else core.compact_amount_text(amount)
+
+
 class CalculatorApp(QMainWindow):
+    preview_ready = Signal(object, object)
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"MCCalculator V{core.APP_VERSION}")
@@ -288,6 +293,7 @@ class CalculatorApp(QMainWindow):
         self.profiles = core.load_profiles()
         self.inputs = []
         self.future = None
+        self.preview_ready.connect(self.show_preview, Qt.QueuedConnection)
         self.revision = 0
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.finish)
@@ -332,12 +338,20 @@ class CalculatorApp(QMainWindow):
                 and not QApplication.activeModalWidget() and self.recipe_state() == self.saved_form)
 
     def refresh_connection(self):
-        linked = connection_settings().value(self.connection_key(), "")
+        settings = connection_settings()
+        linked = settings.value(self.connection_key(), "")
+        standalone = not linked or settings.value("standalone/" + self.profile.id, False, type=bool)
+        for widget in (self.install, self.update_connect, self.uninstall, self.live,
+                       self.me_inventory, self.me_patterns, self.use_me):
+            widget.setVisible(not standalone)
+        if standalone:
+            self.use_me.setChecked(False)
+            self.me_mode.hide()
         self.connection.setText("Modpack connection" if linked else "Link modpack")
         self.connection.setToolTip(str(linked) if linked else "Select a CurseForge instance")
         enabled = False
         hint = "Link a modpack first"
-        if linked:
+        if linked and not standalone:
             try:
                 core.install_target(linked)
                 enabled = True
@@ -435,17 +449,33 @@ class CalculatorApp(QMainWindow):
             field.setMaximumWidth(450)
             grid.addWidget(field, i, 1)
         grid.setColumnStretch(1, 1)
+        mute_key = "standalone/" + self.profile.id
+        standalone = QCheckBox("Standalone mode")
+        standalone.setChecked(settings.value(mute_key, False, type=bool))
+        layout.addWidget(standalone)
+
+        def save_mode():
+            settings.setValue(mute_key, standalone.isChecked())
+            settings.sync()
+            if settings.status() != QSettings.NoError:
+                QMessageBox.warning(dialog, "Connection", "Could not save standalone mode.")
+                return
+            self.refresh_connection()
+            dialog.accept()
+
         def apply_link():
             if selecting:
                 if not self.profile.has_saved_id:
                     if not self.persist(deepcopy(self.profile)):
                         return
                 settings.setValue(key, details["Folder"])
+                settings.setValue(mute_key, standalone.isChecked())
             else:
                 if QMessageBox.question(dialog, "Unlink modpack",
                                         "Remove this link? Recipes and Minecraft files will stay unchanged.") != QMessageBox.Yes:
                     return
                 settings.remove(key)
+                settings.remove(mute_key)
             settings.sync()
             if settings.status() != QSettings.NoError:
                 QMessageBox.warning(dialog, "Connection", "Could not save local connection settings.")
@@ -463,7 +493,8 @@ class CalculatorApp(QMainWindow):
                 self.preview_modpack(True)
 
             layout.addLayout(row(button("Unlink", apply_link, "danger"), None,
-                                 button("Relink", relink), button("Close", dialog.accept)))
+                                 button("Relink", relink), button("Cancel", dialog.reject),
+                                 button("Save", save_mode, "primary")))
         dialog.exec()
 
     def sidebar(self):
@@ -565,7 +596,28 @@ class CalculatorApp(QMainWindow):
         w, box = panel()
         self.estimate = label("", "sub")
         self.estimate.setStyleSheet("color:" + GREEN)
+        self.use_me = QCheckBox("Use ME inventory")
+        self.me_mode = combo(["Target stock", "Additional production"])
+        self.me_mode.setVisible(False)
+        self.use_me.toggled.connect(self.me_mode.setVisible)
+        self.waiting_me = False
+        self.tether.inventory_ready.connect(self.me_received)
         box.addLayout(row(label("Calculate production", "heading"), None, self.estimate))
+        self.me_inventory = button("ME Inventory", self.inventory_dialog)
+        self.me_patterns = button("ME Patterns", self.pattern_dialog)
+        self.monitor = QCheckBox("Live planning")
+        self.interval = combo(["5 s", "15 s", "30 s", "60 s"])
+        self.interval.setCurrentIndex(1)
+        self.monitor_timer = QTimer(self)
+        self.monitor_timer.timeout.connect(self.poll_stock)
+        self.interval.currentIndexChanged.connect(self.set_interval)
+        self.set_interval()
+        self.session = None
+        self.running_session = None
+        self.monitor_status = label("")
+        self.monitor_status.setWordWrap(True)
+        box.addLayout(row(self.me_inventory, self.me_patterns, self.use_me, self.me_mode,
+                          self.monitor, self.interval, None))
         self.target_unit = combo(core.UNIT_OPTIONS)
         self.target = Suggest(self, self.target_unit)
         self.target.lineEdit().setPlaceholderText("Desired item")
@@ -601,11 +653,25 @@ class CalculatorApp(QMainWindow):
         right = QWidget()
         layout = QVBoxLayout(right)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(label("Supply chain and choices", "sub"))
+        self.results_tabs = QTabWidget()
+        self.results_tabs.tabBar().setExpanding(False)
+        layout.addWidget(self.results_tabs)
         self.chain = QTextEdit()
         self.chain.setReadOnly(True)
         context_menu(self.chain, self.chain_menu)
-        layout.addWidget(self.chain)
+        self.results_tabs.addTab(self.chain, "Supply chain and choices")
+        self.progress = table(["Material", "Required", "Stored", "Short", "Progress"])
+        self.results_tabs.addTab(self.progress, "Stock progress")
+        self.results_tabs.setTabVisible(1, False)
+        layout.addWidget(self.monitor_status)
+        self.monitor_status.hide()
+        self.monitor.toggled.connect(self.monitor_changed)
+        self.use_me.toggled.connect(self.monitor_options)
+        self.me_mode.currentIndexChanged.connect(self.monitor_options)
+        self.monitor_options()
+        self.target.currentTextChanged.connect(self.reset_monitor)
+        self.amount.textChanged.connect(self.reset_monitor)
+        self.target_unit.currentIndexChanged.connect(self.reset_monitor)
         results.addWidget(right)
         results.setSizes([520, 480])
         return w
@@ -617,6 +683,8 @@ class CalculatorApp(QMainWindow):
             self.load_profile(index)
 
     def load_profile(self, index):
+        self.use_me.setChecked(False)
+        self.me_mode.setCurrentIndex(0)
         self.profile_index = index
         self.profile = self.profiles[index]
         self.refresh_connection()
@@ -635,6 +703,7 @@ class CalculatorApp(QMainWindow):
         self.status.setText("Read-only profile" if self.profile.problems else "")
 
     def refresh(self):
+        self.reset_monitor()
         self.revision += 1
         self.names, self.units, self.missing = core.material_catalog(self.profile)
         self.filter()
@@ -753,10 +822,10 @@ class CalculatorApp(QMainWindow):
         if self.can_leave_recipe():
             self.load_recipe()
 
-    def load_recipe(self, recipe=None):
-        self.edit_id = recipe.id if recipe else None
-        self.editor_title.setText("Edit recipe" if recipe else "Add recipe")
-        self.delete_button.setEnabled(bool(recipe))
+    def load_recipe(self, recipe=None, *, draft=False):
+        self.edit_id = recipe.id if recipe and not draft else None
+        self.editor_title.setText("Edit recipe" if self.edit_id else "Add recipe")
+        self.delete_button.setEnabled(bool(self.edit_id))
         r = recipe or core.Recipe("", "", 1)
         self.output.setEditText(r.output)
         self.quantity.setText(core.amount_text(r.output_amount))
@@ -772,7 +841,8 @@ class CalculatorApp(QMainWindow):
         self.inputs = []
         for part in r.inputs or [{}]:
             self.add_input(part)
-        self.saved_form = self.recipe_state()
+        if not draft:
+            self.saved_form = self.recipe_state()
         QTimer.singleShot(0, self, lambda: self.scroll.verticalScrollBar().setValue(0))
 
     def add_input(self, part=None, index=None):
@@ -1172,6 +1242,8 @@ class CalculatorApp(QMainWindow):
         dialog.exec()
 
     def clear_results(self):
+        self.displayed_progress = None
+        self.progress.setRowCount(0)
         self.chain_entries = {}
         for view in self.tables:
             view.setRowCount(0)
@@ -1181,6 +1253,122 @@ class CalculatorApp(QMainWindow):
     def request(self):
         return (self.revision, self.target.currentText().strip(), self.amount.text(), self.target_unit.currentText())
 
+    def plan_request(self):
+        return (*self.request(), self.use_me.isChecked(), self.me_mode.currentIndex(),
+                self.tether.source if self.use_me.isChecked() else None)
+
+    def pattern_dialog(self):
+        from me_patterns import PatternBrowser
+        dialog = PatternBrowser(self)
+        try:
+            dialog.exec()
+        finally:
+            dialog.deleteLater()
+
+    def inventory_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("ME Inventory")
+        dialog.resize(810, 550)
+        layout = QVBoxLayout(dialog)
+        search = QLineEdit()
+        search.setPlaceholderText("Search material or registry ID")
+        status = label("")
+        view = table(["Material", "Registry ID", "Stored", "Unit", "Planning"])
+        view.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+
+        def refresh():
+            status.setText("Requesting inventory...")
+            view.setRowCount(0)
+            self.tether.fetch()
+
+        def filter_rows():
+            query = search.text().casefold()
+            for i in range(view.rowCount()):
+                view.setRowHidden(i, not any(query in view.item(i, j).text().casefold() for j in (0, 1)))
+
+        def render(error):
+            view.setRowCount(0)
+            if error:
+                status.setText(error)
+                return
+            rows, stock, stamp = self.tether.snapshot
+            status.setText(f"{len(rows)} entries | Updated {stamp}")
+            fill(view, [(name, registry, stock_text(int(count)), unit,
+                         "Available" if core.material_key(name, unit) in stock else
+                         "Tagged" if tagged else "Ambiguous")
+                        for name, registry, unit, count, tagged in sorted(rows)], {2})
+            filter_rows()
+
+        layout.addLayout(row(search, status, button("Refresh", refresh)))
+        layout.addWidget(view)
+        search.textChanged.connect(filter_rows)
+        self.tether.inventory_ready.connect(render)
+        try:
+            refresh()
+            dialog.exec()
+        finally:
+            self.tether.inventory_ready.disconnect(render)
+            dialog.deleteLater()
+
+    def set_interval(self):
+        self.monitor_timer.setInterval(int(self.interval.currentText().split()[0]) * 1000)
+
+    def monitor_options(self):
+        enabled = self.use_me.isChecked() and self.me_mode.currentIndex() == 0
+        if not enabled:
+            self.monitor.setChecked(False)
+        self.monitor.setVisible(enabled)
+        self.interval.setVisible(enabled and self.monitor.isChecked())
+
+    def reset_monitor(self):
+        if self.monitor.isChecked():
+            self.monitor.setChecked(False)
+
+    def monitor_changed(self, enabled):
+        self.interval.setVisible(enabled)
+        self.results_tabs.setTabVisible(1, enabled)
+        self.monitor_status.setVisible(enabled)
+        self.monitor_timer.stop()
+        if self.session is not None:
+            if self.future:
+                self.cancel.set()
+            if self.waiting_me:
+                self.waiting_me = False
+                self.go.setText("Calculate")
+            self.session = None
+        if enabled:
+            self.results_tabs.setCurrentIndex(1)
+            self.monitor_status.setText("Press Calculate to start monitoring")
+            self.progress.setRowCount(0)
+
+    def poll_stock(self):
+        if not self.session or self.future or self.waiting_me or self.tether.pending:
+            return
+        if not self.tether.source:
+            self.monitor_status.setText("Paused | Last results may be outdated. Waiting for Bridge")
+            return
+        self.pending = self.plan_request()
+        self.waiting_me = True
+        self.go.setText("Cancel")
+        self.monitor_status.setText("Refreshing ME stock...")
+        self.tether.fetch()
+
+    def me_received(self, error):
+        if error and self.session:
+            self.monitor_status.setText("Paused | Outdated results | " + error)
+            if self.future:
+                self.cancel.set()
+            if self.tether.source and error == "ME link changed":
+                QTimer.singleShot(0, self, self.poll_stock)
+        if not self.waiting_me:
+            return
+        self.waiting_me = False
+        self.go.setText("Calculate")
+        if error or self.pending != self.plan_request():
+            self.status.setText(error or "Inputs changed. Calculate again.")
+            return
+        self.start_plan(self.tether.snapshot)
+
     def clear_profile_cache(self):
         try:
             core.profile_cache(self.profile).clear()
@@ -1189,12 +1377,51 @@ class CalculatorApp(QMainWindow):
             QMessageBox.warning(self, "Clear cache", str(error))
 
     def calculate(self):
+        if self.session and (self.waiting_me or self.future):
+            self.reset_monitor()
+            self.status.setText("Cancelled")
+            return
+        if self.waiting_me:
+            self.waiting_me = False
+            self.go.setText("Calculate")
+            self.status.setText("Cancelled")
+            return
         if self.future:
             self.cancel.set()
             self.status.setText("Cancelling...")
             return
-        self.pending = self.request()
-        _, target, _, unit = self.pending
+        self.pending = self.plan_request()
+        if self.monitor.isChecked():
+            if not self.session:
+                _, target, _, unit = self.request()
+                try:
+                    if not target:
+                        raise ValueError("Choose a desired item.")
+                    amount = core.to_base_amount(positive(self.amount), unit)
+                except ValueError as error:
+                    QMessageBox.warning(self, "Calculate", str(error))
+                    return
+                self.clear_results()
+                self.session = core.LivePlan(deepcopy(self.profile), target, amount, unit)
+                self.monitor_timer.start()
+            self.poll_stock()
+            return
+        if self.use_me.isChecked():
+            self.clear_results()
+            self.waiting_me = True
+            self.go.setText("Cancel")
+            self.status.setText("Requesting ME inventory...")
+            self.tether.fetch()
+            return
+        self.start_plan()
+
+    def start_plan(self, snapshot=None):
+        _, target, _, unit, _, mode, _ = self.pending
+        stock = None
+        if snapshot is not None:
+            stock = snapshot[1].copy()
+            if mode:
+                stock.pop(core.material_key(target, unit), None)
         try:
             if not target:
                 raise ValueError("Choose a desired item.")
@@ -1202,24 +1429,50 @@ class CalculatorApp(QMainWindow):
         except ValueError as error:
             QMessageBox.warning(self, "Calculate", str(error))
             return
-        profile = deepcopy(self.profile)
+        session = self.running_session = self.session
+        profile = None if session else deepcopy(self.profile)
         self.clear_cache.setEnabled(False)
         workers = self.workers.currentIndex() or core.worker_limit()
         self.workers.setEnabled(False)
         cancel = self.cancel = Event()
         result = self.future = Future()
 
+        def preview(plan):
+            plan["me"] = (snapshot[2], mode, len(snapshot[0]) - len(snapshot[1]))
+            self.preview_ready.emit(result, plan)
+
         def work():
             try:
-                result.set_result(core.calculate_profile(profile, target, amount, unit, cancel, workers))
+                if session:
+                    plan = session.update(stock, cancel, workers, preview)
+                    if plan:
+                        plan = dict(plan)
+                else:
+                    plan = core.calculate_profile(profile, target, amount, unit, cancel, workers, stock)
+                if plan and snapshot is not None:
+                    plan["me"] = (snapshot[2], mode, len(snapshot[0]) - len(snapshot[1]))
+                result.set_result(plan)
             except Exception as error:
                 result.set_exception(error)
 
-        self.clear_results()
+        if not session:
+            self.clear_results()
+        else:
+            self.monitor_status.setText("Checking production plan...")
         self.go.setText("Cancel")
         self.status.setText("Optimising production...")
         Thread(target=work, daemon=True).start()
         self.timer.start(65)
+
+    def show_preview(self, result, plan):
+        if (self.future is not result or self.cancel.is_set() or self.session is not self.running_session
+                or self.pending != self.plan_request()):
+            return
+        self.clear_results()
+        self.show_progress(plan)
+        self.show_plan(plan)
+        self.status.setText("Checking routes and timing...")
+        self.monitor_status.setText(f"ME {plan['me'][0]} | Provisional quantities | Optimising...")
 
     def closeEvent(self, event):
         if not self.can_leave_recipe():
@@ -1227,6 +1480,7 @@ class CalculatorApp(QMainWindow):
             return
         if self.future:
             self.cancel.set()
+        self.reset_monitor()
         self.tether.stop()
         super().closeEvent(event)
 
@@ -1238,19 +1492,53 @@ class CalculatorApp(QMainWindow):
         self.clear_cache.setEnabled(True)
         self.workers.setEnabled(True)
         self.go.setText("Calculate")
-        if self.pending != self.request():
+        session, self.running_session = self.running_session, None
+        if session and (self.session is not session or self.cancel.is_set()):
+            self.status.setText("Live update stopped")
+            return
+        if self.pending != self.plan_request():
             self.status.setText("Inputs changed. Calculate again.")
             return
         try:
             plan = result.result()
         except Exception as error:
+            if session:
+                self.monitor_timer.stop()
+                self.monitor_status.setText("Stopped | Outdated results | " + str(error))
+                self.session = None
             self.status.setText("Calculation failed")
             QMessageBox.warning(self, "Calculate", str(error))
             return
         if plan is None:
             self.status.setText("Cancelled")
             return
+        if session:
+            self.show_progress_time(plan)
+            if self.displayed_progress is plan["progress"]:
+                self.status.setText("Stock checked")
+                return
+            self.clear_results()
+            self.displayed_progress = plan["progress"]
+            self.show_progress(plan)
         self.show_plan(plan)
+
+    def show_progress_time(self, plan):
+        def duration(schedule):
+            return "Unknown" if schedule["unknown"] else core.format_ticks(schedule["total_ticks"])
+
+        self.monitor_status.setText(f"Checked {plan['me'][0]} | From scratch: {duration(plan['baseline'])}"
+                                    f" | Remaining: {duration(plan['schedule'])}")
+
+    def show_progress(self, plan):
+        rows = []
+        for name, unit, required, available, short in plan["progress"]:
+            suffix = " (mB)" if unit != "item" else ""
+            percent = int(100 * (required - short) // required)
+            rows.append((name + suffix, exact(required), stock_text(available), exact(short), f"{percent}%"))
+        fill(self.progress, rows, {1, 2, 3, 4})
+        for i, (_, _, _, available, short) in enumerate(plan["progress"]):
+            colour = GREEN if not short else GOLD if available else RED
+            self.progress.item(i, 4).setForeground(QColor(colour))
 
     def show_plan(self, plan):
         raw, crafts, timing = self.tables
@@ -1304,8 +1592,17 @@ class CalculatorApp(QMainWindow):
                 style.setFontWeight(QFont.Bold)
             cursor.insertText(text, style)
 
+        if plan.get("provisional"):
+            write("Provisional route | Checking alternatives and timing\n", GOLD, True)
         if estimated:
             write("Estimate only: actual drops, materials and time may vary.\n", ORANGE, True)
+        if "me" in plan:
+            stamp, mode, excluded = plan["me"]
+            write(f"ME snapshot {stamp} | {self.me_mode.itemText(mode)}\n", CYAN, True)
+            if excluded:
+                write(f"{excluded} tagged or ambiguous entries excluded.\n", ORANGE)
+            if not made and not raw.materials:
+                self.estimate.setText("In stock | 0 ticks")
         write(f"Plans evaluated: {info['checked']}   Skipped: {info['pruned']}\n", "#b4b4b4")
         if schedule["unknown"]:
             write("Missing ticks/craft: " + ", ".join(schedule["unknown"]) + "\n", ORANGE)
@@ -1321,6 +1618,7 @@ class CalculatorApp(QMainWindow):
                 else:
                     write(f"{fmt(r['amount'])} craft(s) in {r['machine'] or 'Recipe'}\n", GREEN)
         for kind, title, colour, suffix in [
+                ("stored", "From ME inventory", CYAN, "in stock"),
                 ("missing", "No recipe", RED, "no recipe"), ("raw", "Base materials", GOLD, "raw input"),
                 ("reusable", "Reusable ingredients", CYAN, "not consumed"), ("surplus", "Surplus materials", BLUE, "surplus")]:
             entries = {}
@@ -1334,7 +1632,10 @@ class CalculatorApp(QMainWindow):
                 write("\n" + title + "\n", colour, True)
                 for r in ordered(entries.values()):
                     self.chain_entries[cursor.blockNumber()] = r
-                    write(f"{r['item']} x{quantity(r)}  ")
+                    display = quantity(r)
+                    if kind == "stored":
+                        display = stock_text(r["amount"]) + (" mB" if r["unit"] != "item" else "")
+                    write(f"{r['item']} x{display}  ")
                     write(suffix + "\n", colour)
         if plan["choices"]:
             write("\nRoute choices\n", GOLD, True)
