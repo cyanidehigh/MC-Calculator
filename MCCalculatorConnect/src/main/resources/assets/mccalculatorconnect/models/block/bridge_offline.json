@@ -1,0 +1,12 @@
+{
+  "parent": "minecraft:block/cube",
+  "textures": {
+    "north": "mccalculatorconnect:block/bridge_offline",
+    "south": "mccalculatorconnect:block/bridge_rear",
+    "east": "mccalculatorconnect:block/bridge_side",
+    "west": "mccalculatorconnect:block/bridge_side",
+    "up": "mccalculatorconnect:block/bridge_top",
+    "down": "mccalculatorconnect:block/bridge_top",
+    "particle": "mccalculatorconnect:block/bridge_side"
+  }
+}

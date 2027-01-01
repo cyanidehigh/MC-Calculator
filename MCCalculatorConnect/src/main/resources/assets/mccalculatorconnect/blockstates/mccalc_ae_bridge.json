@@ -1,0 +1,36 @@
+{
+  "variants": {
+    "facing=north,online=false": {
+      "model": "mccalculatorconnect:block/bridge_offline",
+      "y": 0
+    },
+    "facing=east,online=false": {
+      "model": "mccalculatorconnect:block/bridge_offline",
+      "y": 90
+    },
+    "facing=south,online=false": {
+      "model": "mccalculatorconnect:block/bridge_offline",
+      "y": 180
+    },
+    "facing=west,online=false": {
+      "model": "mccalculatorconnect:block/bridge_offline",
+      "y": 270
+    },
+    "facing=north,online=true": {
+      "model": "mccalculatorconnect:block/bridge_online",
+      "y": 0
+    },
+    "facing=east,online=true": {
+      "model": "mccalculatorconnect:block/bridge_online",
+      "y": 90
+    },
+    "facing=south,online=true": {
+      "model": "mccalculatorconnect:block/bridge_online",
+      "y": 180
+    },
+    "facing=west,online=true": {
+      "model": "mccalculatorconnect:block/bridge_online",
+      "y": 270
+    }
+  }
+}

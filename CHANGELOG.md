@@ -8,6 +8,18 @@ reset to zero.
 Dates below are commit dates, not necessarily publication dates. Changes
 made without a version bump are grouped under the version in the code.
 
+## V0.17.1
+
+- Replace installer buttons with a status banner for unsupported or unlinked packs.
+- Bundle Connect V0.9.0 with a craftable, directional AE Bridge, graphite and
+  amber textures, and a front indicator showing ME network status.
+
+## V0.17.0
+
+- Keep live planning on a cached blueprint across stock updates and restarts.
+- Add Reoptimise to choose routes against current ME stock on demand.
+- Rebuild after relevant recipe changes without interrupting unrelated plans.
+
 ## V0.16.2
 
 - Reuse compatible V0.16.1 cached plans and preview current-stock quantities

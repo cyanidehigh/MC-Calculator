@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "conditions": [{"type": "forge:mod_loaded", "modid": "ae2"}],
+  "category": "redstone",
+  "pattern": ["CSC", "CRC", "CCC"],
+  "key": {
+    "C": {"item": "ae2:fluix_glass_cable"},
+    "S": {"item": "ae2:cell_component_1k"},
+    "R": {"item": "mccalculatorconnect:mccalc_remote"}
+  },
+  "result": {"item": "mccalculatorconnect:mccalc_ae_bridge", "count": 1}
+}

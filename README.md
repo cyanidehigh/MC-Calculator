@@ -1,4 +1,4 @@
-# MCCalculator V0.16.2
+# MCCalculator V0.17.1
 
 [Changelog and version history](CHANGELOG.md)
 
@@ -8,7 +8,7 @@ It is built for packs where recipes, machines, passive resource generation, alte
 
 ## Windows quick start
 
-Download **MCCalculator-0.16.2-Windows-x64.zip** from the GitHub release
+Download **MCCalculator-0.17.1-Windows-x64.zip** from the GitHub release
 assets, extract the entire folder somewhere writable, and double-click
 **MCCalculator.exe**. No Python installation is needed for the portable ZIP.
 Keep the supporting folders next to the executable. Start with a new profile
@@ -89,7 +89,9 @@ Close Minecraft, select the linked profile and click **Install** below
 **Modpack connection**. Check the destination and confirm.
 Craft one MCCalc Remote by placing an iron ingot directly above a piece of paper in your inventory crafting grid.
 
-The desktop app verifies the bundled V0.8.0 JAR and copies it into the
+Unsupported instances show **Unsupported** instead of installer buttons.
+Hover over the banner for details.
+The desktop app verifies the bundled V0.9.0 JAR and copies it into the
 instance's mods folder. Launch Minecraft to load it. This release supports
 Minecraft 1.20.1 with Forge 47.4.29 or newer in the 47 series only.
 Install is disabled for unavailable or incompatible links. Connect is checked
@@ -111,6 +113,11 @@ desktop listener and hides Connect controls without removing the link,
 installed mod or imported recipes. Untick and save to reconnect.
 
 ## AE Bridge
+
+Craft one Bridge in a 3x3 grid with a 1k ME Storage Component at the top
+centre, an MCCalc Remote in the centre and Fluix ME Glass Cable in all
+seven remaining slots. The Remote is consumed. The display faces you on
+placement. Its light is green when the ME network is online and red otherwise.
 
 With AE2 installed (target: Forge 15.4.12), place an MCCalc AE Bridge
 against an ME cable on any face. It draws 1 AE/t and requires no channel.
@@ -142,11 +149,14 @@ not cumulative production. Stock progress shows demand before rounding,
 after crediting stored products higher up the chain. Fluids use mB.
 
 From-scratch and remaining times are model estimates, not measured rates.
-Live planning can show provisional quantities from a cached route while
-checking other routes against current stock. Final times follow verification.
+Live planning reuses the cached production blueprint for your target, building
+one if needed. Stock changes update quantities and timing without searching
+for other routes. Press **Reoptimise** to compare routes using current stock.
+The chosen routes persist across restarts until you clear the cache or change
+a relevant recipe. Unrelated recipe edits leave monitoring running.
 If the Bridge disconnects, the last plan stays visible as outdated until a
-fresh snapshot arrives. Reopen the Bridge if it unloaded. Changing the target,
-profile or recipes stops monitoring. No live stock is saved to disk.
+fresh snapshot arrives. Reopen the Bridge if it unloaded. Changing the target
+or profile stops monitoring. No live stock is saved to disk.
 
 ## ME Patterns
 

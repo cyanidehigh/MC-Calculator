@@ -22,12 +22,12 @@ from pathlib import Path
 
 ROOT = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 PROFILE_ROOT = ROOT / "profile"
-APP_VERSION = "0.16.2"
+APP_VERSION = "0.17.1"
 # Bump only when calculation semantics or the stored plan format change.
 CACHE_VERSION = "0.16.1"
-CONNECT_VERSION = "0.8.0"
+CONNECT_VERSION = "0.9.0"
 CONNECT_JAR = f"MCCalculatorConnect-1.20.1-forge-{CONNECT_VERSION}.jar"
-CONNECT_SHA256 = "9ce12d65e429ed49ab9a2c58312e2055eea2419de4685f0c643cce1b98155ac3"
+CONNECT_SHA256 = "a4e309de58e341575b3d7ead9a254d12d14f53e5519d0f2a9257146d6b260b09"
 LOGO_PATHS = [
     ROOT / "assets" / "logo.png",
     ROOT / "logo.png",
@@ -548,6 +548,7 @@ def connect_snapshot(target):
         "71a1e5eeb37e2d3dae8e661f7b39e84ca35d6dcda8c903df6b1aedbb0c969fa7": "0.5.0",
         "950f6b147198a2adc7ac951eded28abd77cc86bb62d6a960eba11ee72fdf4dc4": "0.6.0",
         "8fef9eb97722f09ee937b43d3bd6d3c71372f24ff857115d4f5e7971b2c60db6": "0.7.0",
+        "9ce12d65e429ed49ab9a2c58312e2055eea2419de4685f0c643cce1b98155ac3": "0.8.0",
         CONNECT_SHA256: CONNECT_VERSION,
     }
     if checksum not in known:
@@ -663,14 +664,69 @@ class LivePlan:
         self.profile = profile
         self.target = item, amount, unit
         self.grouped = group_recipes(profile.recipes)
-        self.keys = set(reachable_materials(profile, self.grouped, item, unit))
+        self.signature = self.fingerprint(profile)
+        self.blueprint_key = digest([CACHE_VERSION, "live routes", self.target, self.signature])
         self.baseline = self.previous = self.stock = None
         self.materials = {}
         self.windows = {}
-        self.graphs = {}
-        self.prepared = {}
-        self.options = {}
-        self.alternatives = set()
+        self.recipes = None
+        self.force = False
+
+    def fingerprint(self, profile):
+        item, _, unit = self.target
+        return digest(reachable_materials(profile, group_recipes(profile.recipes), item, unit))
+
+    def compile(self, ids):
+        # Topologically order the complete route, even where today's stock
+        # covers an intermediate. Later withdrawals must restore those steps.
+        item, _, unit = self.target
+        self.root = material_key(item, unit)
+        self.names = {self.root: (item, unit)}
+        self.parts, self.labels = {}, {}
+        recipes, edges = {}, {}
+        pending = [self.root]
+        while pending:
+            key = pending.pop()
+            name, u = self.names[key]
+            candidates = [r for r in self.grouped.get(name.lower(), [])
+                          if material_key(r.output, r.output_unit) == key]
+            edges[key] = []
+            if not candidates or key in self.profile.base_materials:
+                continue
+            recipe = next((r for r in candidates if r.id == ids.get(key)), None)
+            if recipe is None:
+                raise ValueError(f"Missing blueprint recipe for {name}")
+            recipes[key] = recipe
+            if len(candidates) > 1:
+                preferred = self.profile.preferred_routes.get(name.lower())
+                self.labels[key] = "Desired" if recipe.id == preferred else "Blueprint"
+            self.parts[recipe.id] = _ingredients(recipe)
+            for child, child_unit, child_key, *_ in self.parts[recipe.id]:
+                edges[key].append(child_key)
+                if child_key not in self.names:
+                    self.names[child_key] = child, child_unit
+                    pending.append(child_key)
+        from graphlib import TopologicalSorter
+        self.order = list(reversed(tuple(TopologicalSorter(edges).static_order())))
+        self.recipes = recipes
+
+    def apply(self, stock):
+        plan, missing = _apply_demands(self.root, self.target[1], self.order, self.names,
+                                       self.recipes, self.labels, self.profile.base_materials,
+                                       stock, lambda r: self.parts[r.id], self)
+        plan["optimisation"] = dict(cancelled=False, checked=0, pruned=0, missing=missing,
+                                    unknown_time=False)
+        plan["blueprint"] = True
+        return plan, missing
+
+    def schedule(self, plan, cancel, workers):
+        schedule = schedule_plan(plan, lambda m: machine_settings(self.profile.machines, m),
+                                 cancel, self, workers)
+        if schedule is None or cancel.is_set():
+            return False
+        plan["schedule"] = schedule
+        plan["optimisation"]["unknown_time"] = bool(schedule["unknown"])
+        return True
 
     def material(self, recipe, needed, compute):
         key = recipe.id, needed
@@ -690,49 +746,50 @@ class LivePlan:
             self.windows[key] = value
 
     def update(self, inventory, cancel, workers, preview=None):
-        stock = {key: inventory[key] for key in self.keys if key in inventory}
-        if self.previous is not None and stock == self.stock:
-            return self.previous
         item, amount, unit = self.target
-        root = material_key(item, unit)
+        if self.recipes is None:
+            with profile_cache(self.profile) as cache:
+                ids = cache.get(self.blueprint_key)
+            if self.force:
+                chosen = build_best_plan(item, amount, self.grouped, unit, self.profile.preferred_routes,
+                                         self.profile.base_materials, self.profile.machines, cancel,
+                                         self, workers, inventory, capture_routes=ids or {})
+                if not chosen or cancel.is_set():
+                    return None
+                ids = chosen["routes"]
+            if not ids:
+                baseline = calculate_profile(self.profile, item, amount, unit, cancel, workers)
+                if not baseline or cancel.is_set():
+                    return None
+                ids = {task["key"]: task["id"] for task in baseline["tasks"]}
+                self.baseline = baseline
+            self.compile(ids)
+            if self.force:
+                with profile_cache(self.profile) as cache:
+                    cache.put(self.blueprint_key, ids)
+                self.force = False
+
+        stock = {k: inventory[k] for k in self.names if k in inventory}
         if self.previous is not None:
-            # Extra finished goods beyond the target cannot affect any route.
-            # Nor can losing stock on an unused route make it more attractive.
-            changed = {k for k in self.keys if stock.get(k, 0) != self.stock.get(k, 0)}
-            if ((stock.get(root, 0) >= amount and self.stock.get(root, 0) >= amount)
-                    or all(self.previous["demand"].get(k, 0) <= stock.get(k, 0) < self.stock.get(k, 0)
-                           for k in changed)):
+            if stock == self.stock:
+                return self.previous
+            demand = self.previous["demand"]
+            if all(min(q, stock.get(k, 0)) == min(q, self.stock.get(k, 0)) for k, q in demand.items()):
                 return self.record(dict(self.previous), stock)
 
-        preview_sent = False
-
-        def show_cached(route):
-            nonlocal preview_sent
-            if not preview or cancel.is_set():
-                return
-            # Replay a known route with current quantities, without scheduling
-            # or treating it as proof that no other route can now win.
-            selected = {t["key"]: t["id"] for t in route["tasks"]}
-            projected = build_best_plan(item, amount, self.grouped, unit, self.profile.preferred_routes,
-                                        self.profile.base_materials, cancel=cancel, cache=self,
-                                        stock=stock, replay=selected)
-            if projected:
-                preview(self.with_progress(projected, stock))
-                preview_sent = True
-
+        plan, _ = self.apply(stock)
+        if preview and not cancel.is_set():
+            pending = dict(plan, schedule=dict(processes=[], rows=[], unknown=[], total_ticks=0),
+                           provisional=True)
+            preview(self.with_progress(pending, stock))
         if self.baseline is None:
-            baseline = calculate_profile(self.profile, item, amount, unit, cancel, workers,
-                                         preview=show_cached if preview else None)
-            if not cancel.is_set():
-                self.baseline = baseline
-        if self.baseline is None or cancel.is_set():
-            return None
-        if stock and not preview_sent:
-            show_cached(self.previous or self.baseline)
-        plan = build_best_plan(item, amount, self.grouped, unit, self.profile.preferred_routes,
-                               self.profile.base_materials, self.profile.machines, cancel, self,
-                               workers, stock) if stock else dict(self.baseline)
-        if not plan or cancel.is_set():
+            baseline, _ = self.apply({})
+            if not self.schedule(baseline, cancel, workers):
+                return None
+            self.baseline = baseline
+        if not stock:
+            plan["schedule"] = self.baseline["schedule"]
+        elif not self.schedule(plan, cancel, workers):
             return None
         return self.record(plan, stock)
 
@@ -759,28 +816,98 @@ class LivePlan:
         return plan
 
 
+def _ingredients(recipe):
+    parts = []
+    for part in recipe.inputs:
+        name = part["item"]
+        unit = normalize_unit(part.get("unit"))
+        qty = to_base_amount(part["amount"], unit)
+        parts.append((name, unit, material_key(name, unit),
+                      int(qty) if qty.denominator == 1 else qty, part.get("consumed", True)))
+    return parts
+
+
+def _apply_demands(root, amount, order, materials, recipes, labels, base_materials, stock, ingredients, cache):
+    demand = {root: amount}
+    plan = empty_plan()
+    tasks = {}
+    missing = 0
+    for key in order:
+        name, u = materials[key]
+        needed = demand.get(key, 0)
+        stored = min(needed, stock.get(key, 0))
+        if stored:
+            plan["chain"].append(dict(item=name, amount=stored, unit=u, type="stored"))
+            needed -= stored
+        if not needed:
+            continue
+        if key not in recipes:
+            add_raw(plan, name, needed, u)
+            kind = "raw" if key in base_materials else "missing"
+            missing += int(kind == "missing")
+            plan["chain"].append(dict(item=name, amount=needed, unit=u, type=kind))
+            continue
+        recipe = recipes[key]
+        if key in labels:
+            source = labels[key]
+            plan["choices"].append(f"{source} route: {recipe.label()}")
+            plan["choice_ids"].append(recipe.id)
+        def requirements():
+            batch = recipe.output_base_amount()
+            successes = math.ceil(needed / batch)
+            crafts = recipe.attempts(successes)
+            parts = [(name, u, child, qty * crafts if consumed else qty, consumed)
+                     for name, u, child, qty, consumed in ingredients(recipe)]
+            return batch, successes * batch, crafts, parts
+
+        batch, produced, crafts, parts = (cache.material(recipe, needed, requirements)
+                                         if cache else requirements())
+        add_craft(plan, recipe, crafts)
+        plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
+                                  crafts=crafts, machine=recipe.machine))
+        if produced > needed:
+            plan["surplus"][key] = dict(item=recipe.output, amount=produced - needed,
+                                        unit=recipe.output_unit)
+        dependencies = set()
+        for part_name, part_unit, child, quantity, consumed in parts:
+            if not consumed:
+                plan["chain"].append(dict(item=part_name, amount=quantity,
+                                          unit=part_unit, type="reusable"))
+            demand[child] = demand.get(child, 0) + quantity
+            dependencies.add(child)
+        tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
+                          machine=recipe.machine or "Recipe", crafts=crafts,
+                          key=key, needed=needed, batch=batch, inputs=recipe.inputs, chance=recipe.chance,
+                          stored=stored, depends_on=dependencies)
+
+
+    plan["cost"] = sum(row["amount"] for row in plan["raw"].values())
+    plan["demand"] = demand
+
+
+    for task in tasks.values():
+        task["depends_on"] = sorted(tasks[k]["id"] for k in task["depends_on"] if k in tasks)
+        plan["tasks"].append(task)
+    if root in tasks:
+        plan["root_tasks"] = [tasks[root]["id"]]
+    return plan, missing
+
+
 def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_routes=None,
                     base_materials=None, machines=None, cancel=None, cache=None, workers=1, stock=None,
-                    preview=None, replay=None):
+                    preview=None, capture_routes=None):
     preferred_routes = preferred_routes or {}
     base_materials = set(base_materials or [])
     root = material_key(item, unit)
     stock = stock or {}
     amount = Fraction(str(amount))
-    options = cache.options if isinstance(cache, LivePlan) else {}
-    alternatives = cache.alternatives if isinstance(cache, LivePlan) else set()
-    prepared = cache.prepared if isinstance(cache, LivePlan) else {}
+    options = {}
+    alternatives = set()
+    prepared = {}
 
     def ingredients(recipe):
         if recipe.id not in prepared:
-            parts = []
-            for part in recipe.inputs:
-                name = part["item"]
-                u = normalize_unit(part.get("unit"))
-                qty = to_base_amount(part["amount"], u)
-                parts.append((name, u, material_key(name, u),
-                              int(qty) if qty.denominator == 1 else qty, part.get("consumed", True)))
-            prepared[recipe.id] = parts
+            prepared[recipe.id] = _ingredients(recipe)
         return prepared[recipe.id]
 
     def routes(name, u):
@@ -795,11 +922,6 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
         return options[key]
 
     def expand(selected):
-        graphs = cache.graphs if isinstance(cache, LivePlan) and replay is None else None
-        if graphs is not None:
-            identity = (stock.get(root, 0) >= amount, tuple((k, r.id) for k, r in selected.items()))
-            if identity in graphs:
-                return graphs[identity]
         # Only follow selected edges. A cycle in a rejected alternative must
         # never turn a valid supplier into a raw input.
         edges = {}
@@ -813,17 +935,14 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
             if key in materials:
                 continue
             materials[key] = (name, u)
-            if key == root and stock.get(key, 0) >= amount:
+            if capture_routes is None and key == root and stock.get(key, 0) >= amount:
                 continue
             candidates = options[key] if key in options else routes(name, u)
             if not candidates:
                 continue
             if len(candidates) > 1 and key not in selected:
-                if replay is not None:
-                    selected[key] = next((r for r in candidates if r.id == replay.get(key)), candidates[0])
-                else:
-                    undecided.append(key)
-                    continue
+                undecided.append(key)
+                continue
             recipe = selected.get(key, candidates[0])
             recipes[key] = recipe
             edges[key] = ingredients(recipe)
@@ -840,10 +959,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                     order.append(child)
         if len(order) != len(degree):
             raise CycleError
-        graph = order, materials, recipes, undecided
-        if graphs is not None and len(graphs) < 96:
-            graphs[identity] = graph
-        return graph
+        return order, materials, recipes, undecided
 
     def time_score(candidate_plan):
         if "schedule" not in candidate_plan:
@@ -962,77 +1078,15 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                     costs.sort(key=lambda row: row[2])
                 stack.extend({**selected, key: options[key][i]} for _, _, i in reversed(costs))
                 continue
-        plan = empty_plan()
-        tasks = {}
-        missing = 0
-        for key in order:
-            name, u = materials[key]
-            needed = demand.get(key, 0)
-            stored = min(needed, stock.get(key, 0))
-            if stored:
-                plan["chain"].append(dict(item=name, amount=stored, unit=u, type="stored"))
-                needed -= stored
-            if not needed:
-                continue
-            if key not in recipes:
-                add_raw(plan, name, needed, u)
-                kind = "raw" if key in base_materials else "missing"
-                missing += int(kind == "missing")
-                plan["chain"].append(dict(item=name, amount=needed, unit=u, type=kind))
-                continue
-            recipe = recipes[key]
-            if key in alternatives:
-                source = "Desired" if len(options[key]) == 1 else "Selected"
-                plan["choices"].append(f"{source} route: {recipe.label()}")
-                plan["choice_ids"].append(recipe.id)
-            def requirements():
-                batch = recipe.output_base_amount()
-                successes = math.ceil(needed / batch)
-                crafts = recipe.attempts(successes)
-                parts = [(name, u, child, qty * crafts if consumed else qty, consumed)
-                         for name, u, child, qty, consumed in ingredients(recipe)]
-                return batch, successes * batch, crafts, parts
-
-            batch, produced, crafts, parts = (cache.material(recipe, needed, requirements)
-                                             if cache else requirements())
-            add_craft(plan, recipe, crafts)
-            plan["chain"].append(dict(item=name, amount=produced, unit=u, type="crafted",
-                                      crafts=crafts, machine=recipe.machine))
-            if produced > needed:
-                plan["surplus"][key] = dict(item=recipe.output, amount=produced - needed,
-                                            unit=recipe.output_unit)
-            dependencies = set()
-            for part_name, part_unit, child, quantity, consumed in parts:
-                if not consumed:
-                    plan["chain"].append(dict(item=part_name, amount=quantity,
-                                              unit=part_unit, type="reusable"))
-                demand[child] = demand.get(child, 0) + quantity
-                dependencies.add(child)
-            tasks[key] = dict(id=recipe.id, recipe_id=recipe.id, item=recipe.output,
-                              machine=recipe.machine or "Recipe", crafts=crafts,
-                              key=key, needed=needed, batch=batch, inputs=recipe.inputs, chance=recipe.chance,
-                              stored=stored, depends_on=dependencies)
-
-
-        plan["cost"] = sum(row["amount"] for row in plan["raw"].values())
-        plan["demand"] = demand
-
-
+        labels = {key: "Desired" if len(options[key]) == 1 else "Selected" for key in alternatives}
+        plan, missing = _apply_demands(root, amount, order, materials, recipes, labels, base_materials,
+                                        stock, ingredients, cache)
+        if capture_routes is not None:
+            plan["routes"] = {k: r.id for k, r in recipes.items()}
         checked += 1
-        for task in tasks.values():
-            task["depends_on"] = sorted(tasks[k]["id"] for k in task["depends_on"] if k in tasks)
-            plan["tasks"].append(task)
-        if root in tasks:
-            plan["root_tasks"] = [tasks[root]["id"]]
-        if replay is not None:
-            plan["optimisation"] = dict(cancelled=False, checked=0, pruned=0,
-                                        missing=missing, unknown_time=True)
-            plan["schedule"] = dict(processes=[], rows=[], unknown=[], total_ticks=0)
-            plan["provisional"] = True
-            return plan
         candidate = (missing, plan["cost"],
                      sum(row["amount"] for row in plan["surplus"].values()),
-                     sum(task["crafts"] for task in tasks.values()))
+                     sum(task["crafts"] for task in plan["tasks"]))
         # Time is the last tie-breaker. Don't schedule every provisional winner.
         if score is None or candidate < score:
             best, score = plan, candidate
@@ -1053,7 +1107,7 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 ties.clear()
 
     if best is None:
-        if stack or replay is not None:
+        if stack:
             return None
         raise ValueError(f"No acyclic route for {item}. Check preferred routes or mark a cycle input as a base material.")
     if preview:
@@ -1067,6 +1121,27 @@ def build_best_plan(item, amount, recipes_by_output, unit="item", preferred_rout
                 best = plan
     except InterruptedError:
         return None
+    if capture_routes is not None and not stack:
+        # A stock-covered branch might not have selected a supplier. Complete
+        # it from the existing blueprint, backtracking only to avoid cycles.
+        chosen = {k: next(r for r in options[k] if r.id == rid) for k, rid in best["routes"].items()}
+        remaining = [chosen]
+        while remaining:
+            if cancel is not None and cancel.is_set():
+                return None
+            selected = remaining.pop()
+            try:
+                _, _, recipes, unresolved = expand(selected)
+            except CycleError:
+                continue
+            if not unresolved:
+                best["routes"] = {k: r.id for k, r in recipes.items()}
+                break
+            key = unresolved[0]
+            choices = sorted(options[key], key=lambda r: r.id != capture_routes.get(key))
+            remaining.extend({**selected, key: r} for r in reversed(choices))
+        else:
+            raise ValueError("Cannot complete the selected routes without a cycle.")
     best["optimisation"] = dict(cancelled=bool(stack), checked=checked, pruned=pruned,
                                 missing=score[0], unknown_time=timing_incomplete)
     return best

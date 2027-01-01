@@ -17,5 +17,5 @@ $fastutil = Get-ChildItem $Libraries -Recurse -Filter fastutil-8.5.9.jar | Selec
 $cp = (@($classes, $forge.FullName, $Ae2, $Jei, $gson.FullName, $dfu.FullName, $fastutil.FullName) + $jars.FullName) -join [IO.Path]::PathSeparator
 javac --release 17 -proc:none -cp $cp -d $classes $sources.FullName
 if ($LASTEXITCODE) { throw 'Compilation failed' }
-jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.8.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
+jar --create --file "$PSScriptRoot/build/MCCalculatorConnect-1.20.1-forge-0.9.0.jar" -C $classes mccalculatorconnect -C "$PSScriptRoot/src/main/resources" .
 if ($LASTEXITCODE) { throw 'Packaging failed' }

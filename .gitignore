@@ -10,7 +10,7 @@ HANDOFF.md
 /tests/
 /MCCalculatorConnect/src/test/
 /companion-mods/*.jar
-!/companion-mods/MCCalculatorConnect-1.20.1-forge-0.8.0.jar
+!/companion-mods/MCCalculatorConnect-1.20.1-forge-0.9.0.jar
 /build/
 /dist/
 /.venv/

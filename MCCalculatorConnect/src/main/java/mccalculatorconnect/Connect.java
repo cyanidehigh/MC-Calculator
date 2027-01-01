@@ -1,6 +1,11 @@
 package mccalculatorconnect;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.item.context.BlockPlaceContext;
+import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+import net.minecraft.world.level.block.state.StateDefinition;
+import net.minecraft.world.level.block.state.properties.BooleanProperty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.InteractionResultHolder;
@@ -41,15 +46,32 @@ public final class Connect {
         return ModList.get().isLoaded("ae2") ? new AeBridge(pos, state) : new BridgeEntity(pos, state);
     }
 
-    private static final class BridgeBlock extends Block implements EntityBlock {
-            BridgeBlock() { super(BlockBehaviour.Properties.m_284310_().m_60913_(2f, 6f)); }
+    static final BooleanProperty ONLINE = BooleanProperty.m_61465_("online");
+
+    private static final class BridgeBlock extends HorizontalDirectionalBlock implements EntityBlock {
+            BridgeBlock() {
+                super(BlockBehaviour.Properties.m_284310_().m_60913_(2f, 6f));
+                m_49959_(m_49966_().m_61124_(f_54117_, Direction.NORTH).m_61124_(ONLINE, false));
+            }
+            @Override protected void m_7926_(StateDefinition.Builder<Block, BlockState> builder) {
+                builder.m_61104_(f_54117_, ONLINE);
+            }
+            @Override public BlockState m_5573_(BlockPlaceContext context) {
+                return m_49966_().m_61124_(f_54117_, context.m_8125_().m_122424_());
+            }
             @Override public BlockEntity m_142194_(BlockPos pos, BlockState state) {
                 return makeBridge(pos, state);
             }
             @Override public <T extends BlockEntity> BlockEntityTicker<T> m_142354_(
                     Level level, BlockState state, BlockEntityType<T> type) {
                 if (level.m_5776_() || type != TYPE.get()) return null;
-                return (world, pos, block, entity) -> ((BridgeEntity)entity).tick(world);
+                return (world, pos, block, entity) -> {
+                    BridgeEntity bridge = (BridgeEntity)entity;
+                    bridge.tick(world);
+                    boolean online = "Online".equals(bridge.status);
+                    if (block.m_61143_(ONLINE) != online)
+                        world.m_7731_(pos, block.m_61124_(ONLINE, online), 2);
+                };
             }
             @Override
             public InteractionResult m_6227_(BlockState state, Level level, BlockPos pos,
